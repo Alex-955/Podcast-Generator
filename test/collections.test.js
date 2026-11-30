@@ -468,7 +468,7 @@ test('AI 推荐路由隔离提示与资料，只发送有限样本，验证模�
   }
   const fresh = { action: 'new', suggestedName: '自然', collectionId: null, reason };
   for (const invalid of [null, [], {}, { ...fresh, action: 'invalid' }, { ...fresh, suggestedName: '' },
-    { ...fresh, suggestedName: '字'.repeat(31) }, { ...fresh, action: 'existing' }, { ...fresh, suggestedName: credentials.apiKey },
+    { ...fresh, action: 'existing' }, { ...fresh, suggestedName: credentials.apiKey },
     { ...fresh, reason: {} }]) {
     upstream = completion(JSON.stringify(invalid));
     await request(url, 502, 'POST', payload);
@@ -476,6 +476,9 @@ test('AI 推荐路由隔离提示与资料，只发送有限样本，验证模�
   for (upstream of ['not json', completion('not JSON either'), { choices: [{ finish_reason: 'length' }] }]) {
     await request(url, 502, 'POST', payload);
   }
+  upstream = completion(JSON.stringify({ ...fresh, suggestedName: '🌱'.repeat(31) }));
+  upstream.choices[0].finish_reason = 'length';
+  assert.equal((await request(url, 200, 'POST', payload)).suggestedName, '🌱'.repeat(30));
   const secretText = [credentials.apiKey, credentials.baseURL, token, options.dataDir].join(' ');
   upstream = completion(JSON.stringify({ ...fresh, reason: secretText + '甲'.repeat(80) }));
   const safe = await request(url, 200, 'POST', payload);
@@ -483,6 +486,31 @@ test('AI 推荐路由隔离提示与资料，只发送有限样本，验证模�
   assert.match(safe.reason, /\*\*\*/);
   upstream = upstreamError('服务商失败 ' + secretText);
   assert.match(await request(url, 502, 'POST', payload), /服务商失败/);
+  assert.deepEqual(fs.readFileSync(file), before);
+});
+
+test('新合集可从空白或短主题推荐，避开重名且由用户决定是否创建', async t => {
+  configureLlm(t);
+  const { options, store, file } = fixture(t);
+  store.createCollection({ name: '日常' });
+  const before = fs.readFileSync(file);
+  let topic = '';
+  let answer = '日常';
+  const { request } = await listen(t, { ...options, llmRequest: async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    const material = JSON.parse(body.messages[1].content);
+    assert.equal(body.max_tokens, 2048);
+    assert.deepEqual(material, { topic, description: '***', existingNames: ['日常'] });
+    return response(completion(JSON.stringify({ suggestedName: answer })));
+  } });
+  const ask = status => request('collections/suggest', status, 'POST',
+    { ...credentials, mode: 'create', topic, description: credentials.apiKey });
+  assert.equal((await ask(200)).suggestedName, '日常 2');
+  topic = '书';
+  answer = '书与生活';
+  assert.equal((await ask(200)).suggestedName, answer);
+  answer = '字'.repeat(31) + credentials.apiKey;
+  await ask(502);
   assert.deepEqual(fs.readFileSync(file), before);
 });
 

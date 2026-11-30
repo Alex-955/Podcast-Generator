@@ -1,4 +1,5 @@
 :root {
+  --topbar-height: 56px;
   --bg-canvas: #F5F2EB;
   --bg-surface: #FDFCF9;
   --bg-subtle: #ECE7DC;
@@ -123,8 +124,8 @@ button {
   position: sticky;
   top: 0;
   z-index: 30;
-  height: 56px;
-  padding: 0 24px;
+  min-height: 56px;
+  padding: 4px 24px;
   background: rgba(245, 242, 235, 0.90);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -139,7 +140,7 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 0;
+  flex-shrink: 0;
 }
 
 .brand-mark {
@@ -170,9 +171,11 @@ button {
 
 .topbar-meta {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 12px;
-  flex-shrink: 0;
+  min-width: 0;
 }
 
 .duo-badge {
@@ -224,6 +227,26 @@ button {
   font-weight: 500;
   color: var(--ink-primary);
   transition: transform 180ms var(--ease-snap), background-color 180ms ease, border-color 180ms ease;
+}
+
+#btnSettings {
+  max-width: 100%;
+  border-radius: 22px;
+}
+
+#btnSettings > svg,
+#apiKeyStatusDot {
+  flex: none;
+}
+
+#settingsModelLabel {
+  max-width: 32em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+#activeLlmSummary {
+  overflow-wrap: anywhere;
 }
 
 .btn-settings:hover {
@@ -304,7 +327,7 @@ button {
   margin: 0 auto;
   display: grid;
   grid-template-columns: 420px minmax(0, 1fr);
-  min-height: calc(100vh - 56px);
+  min-height: calc(100vh - var(--topbar-height));
 }
 
 /* 左栏：画布底 + 右侧单条细线分隔 */
@@ -2181,8 +2204,8 @@ button {
   display: flex;
   flex-direction: column;
   position: sticky;
-  top: 56px;
-  height: calc(100vh - 56px);
+  top: var(--topbar-height);
+  height: calc(100vh - var(--topbar-height));
   overflow: hidden;
 }
 
@@ -3588,7 +3611,7 @@ button {
 /* 响应式断点：≤900px 切单栏自适应 */
 @media (max-width: 900px) {
   .topbar {
-    padding: 0 16px;
+    padding-inline: 16px;
   }
 
   .brand-sub,
@@ -3702,7 +3725,7 @@ button {
   }
 
   .subtitle-item {
-    scroll-margin-top: 118px;
+    scroll-margin-top: calc(var(--topbar-height) + 62px);
   }
 
   .btn,
@@ -3816,7 +3839,7 @@ button {
   /* 移动端长字幕浏览吸顶迷你控制条 */
   .mini-player {
     position: fixed;
-    top: 56px;
+    top: var(--topbar-height);
     left: 0;
     right: 0;
     z-index: 25;
@@ -3935,18 +3958,44 @@ button {
 
 @media (max-width: 520px) {
   .topbar {
-    padding: 0 12px;
-    gap: 8px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+
+  .brand {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .brand-title {
+    font-size: 16px;
+    line-height: 1.2;
   }
 
   .topbar-meta {
-    gap: 6px;
+    flex-wrap: nowrap;
+    gap: 4px;
   }
 
   .btn-settings {
-    padding: 6px 10px;
-    font-size: 12.5px;
-    gap: 5px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px 4px;
+    padding: 2px 3px;
+    font-size: 12px;
+  }
+
+  .btn-settings > svg {
+    justify-self: end;
+  }
+
+  .btn-settings > span:not(.status-dot) {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .btn-lan-companion {
+    flex-shrink: 0;
   }
 
   .lan-action-row {
@@ -4341,8 +4390,10 @@ button {
 
 @media (max-width: 520px) {
   .btn-update-badge {
-    padding: 4px 8px;
+    flex: 0 0 5em;
+    white-space: normal;
+    padding: 3px 4px;
     font-size: 11.5px;
-    gap: 5px;
+    gap: 4px;
   }
 }

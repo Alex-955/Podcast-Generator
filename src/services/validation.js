@@ -8,6 +8,7 @@
  */
 
 const path = require('node:path');
+const { redactSecrets } = require('./publicModel');
 
 const MAX_TITLE_LENGTH = 200;
 const MAX_CONTENT_LENGTH = 12000; // 与 extractor.MAX_CONTENT_LENGTH 一致的确定性截断语义
@@ -172,18 +173,6 @@ function filterSensitivePath(value) {
     return '';
   }
   return trimmed;
-}
-
-/** 日志/错误消息脱敏：去掉 API Key 形态的凭据 */
-function redactSecrets(text, sensitiveValues = []) {
-  let message = String(text);
-  const values = sensitiveValues.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean).sort((a, b) => b.length - a.length);
-  for (const value of values) message = message.replaceAll(value, '***');
-  return message
-    .replace(/(?:Authorization|X-Api-(?:Access-Key|App-Id|Key)|accessKey|appId|apiKey|baseURL|endpoint|filePath)["']?\s*[:=]\s*["']?(?:Bearer\s+|Basic\s+)?[^\s,"'}]+/gi, '***')
-    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer ***')
-    .replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***')
-    .replace(/((?:api[-_]?key|token|secret)[\"'\s:=]+)[A-Za-z0-9._~+/-]{6,}/gi, '$1***');
 }
 
 module.exports = {

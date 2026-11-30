@@ -2,7 +2,6 @@
   'use strict';
 
   const DEFAULT_BASE_URL = 'https://api.deepseek.com';
-  const DEFAULT_MODEL = 'deepseek-flash';
   const MAX_CONTENT_LENGTH = 12000;
   const MAX_LINE_TEXT_LENGTH = 2000;
   const FULL_PREVIEW_THRESHOLD = 150;
@@ -20,6 +19,7 @@
     apiKey: 'ai_podcast_apikey',
     baseURL: 'ai_podcast_baseurl',
     model: 'ai_podcast_model',
+    llmProfiles: 'inkcast_llm_profiles_v1',
     visionConfig: 'ai_podcast_vision_config',
     ttsConfig: 'ai_podcast_tts_config',
     podcastStyle: 'ai_podcast_script_style',
@@ -28,7 +28,7 @@
     ignoredUpdateVersion: 'ai_podcast_ignored_update_version',
   };
 
-  const DEFAULT_APP_VERSION = '1.1.0';
+  const DEFAULT_APP_VERSION = '1.1.1';
   const OFFICIAL_DOWNLOAD_URL = 'https://podcast.ai955.xyz/#onboarding';
   const OFFICIAL_RELEASE_URL = 'https://github.com/Alex-955/Podcast-Generator/releases/latest';
   const WELCOME_SAMPLE_META = [
@@ -263,9 +263,15 @@
   };
 
   const state = {
-    apiKey: readStorage(STORAGE_KEYS.apiKey),
-    baseURL: readStorage(STORAGE_KEYS.baseURL),
-    model: readStorage(STORAGE_KEYS.model),
+    llm: { apiKey: '', baseURL: '', model: '' },
+    llmSummaryStatus: null,
+    llmProfiles: new Map(),
+    llmDrafts: new Map(),
+    modelRequestGeneration: 0,
+    llmReadFailed: false,
+    llmMigrationPending: false,
+    savingSettings: false,
+    modalBaseURL: '',
     visionConfig: loadVisionConfig(),
     ttsConfig: loadTtsConfig(),
     ttsCatalog: FALLBACK_TTS_CATALOG,
@@ -367,6 +373,7 @@
   };
 
   const dom = {
+    topbar: document.querySelector('.topbar'),
     btnUpdateBadge: document.getElementById('btnUpdateBadge'),
     updateBadgeText: document.getElementById('updateBadgeText'),
     btnLanCompanion: document.getElementById('btnLanCompanion'),
@@ -539,6 +546,10 @@
     collectionModalSubtitle: document.getElementById('collectionModalSubtitle'),
     btnCloseCollectionModal: document.getElementById('btnCloseCollectionModal'),
     collectionForm: document.getElementById('collectionForm'),
+    btnSuggestNewName: document.getElementById('btnSuggestNewName'),
+    newNameSuggestion: document.getElementById('newNameSuggestion'),
+    newNameResult: document.getElementById('newNameResult'),
+    btnUseNewName: document.getElementById('btnUseNewName'),
     collectionNameInput: document.getElementById('collectionNameInput'),
     collectionDescInput: document.getElementById('collectionDescInput'),
     collectionColorSwatches: document.querySelectorAll('[data-collection-color]'),
@@ -1561,20 +1572,14 @@
     }
   }
 
-  function buildCredsPayload(source = state) {
+  function buildCredsPayload(source = state.llm) {
     const payload = {};
     const key = String(source.apiKey || '').trim();
     const baseURL = String(source.baseURL || '').trim();
     const model = String(source.model || '').trim();
-    if (key) {
-      payload.apiKey = key;
-      if (baseURL) payload.baseURL = baseURL;
-    } else if (baseURL && baseURL !== DEFAULT_BASE_URL) {
-      payload.baseURL = baseURL;
-    }
-    if (model && (key || model !== DEFAULT_MODEL)) {
-      payload.model = model;
-    }
+    if (key) payload.apiKey = key;
+    if (baseURL) payload.baseURL = baseURL;
+    if (model) payload.model = model;
     return payload;
   }
 
@@ -2000,7 +2005,7 @@
 
   function collectKnownClientSecrets() {
     const credentialKeys = [
-      state.apiKey,
+      ...Array.from(state.llmProfiles.values(), profile => profile.apiKey),
       state.visionConfig?.apiKey,
       state.ttsConfig?.minimax?.apiKey,
       state.ttsConfig?.volcengine?.apiKey,
@@ -2013,7 +2018,7 @@
       state.ttsConfig?.minimax?.endpoint,
       state.ttsConfig?.volcengine?.endpoint,
       state.visionConfig?.baseURL,
-      state.baseURL && state.baseURL !== DEFAULT_BASE_URL ? state.baseURL : '',
+      ...Array.from(state.llmProfiles.values(), profile => profile.baseURL === DEFAULT_BASE_URL ? '' : profile.baseURL),
     ]
       .map((v) => String(v || '').trim())
       .filter((v) => v.length >= 4);
@@ -3270,7 +3275,7 @@
 
       const rect = activeEl.getBoundingClientRect();
       const viewHeight = window.innerHeight || document.documentElement.clientHeight || 0;
-      if (force || rect.top < 110 || rect.bottom > viewHeight - 96) {
+      if (force || rect.top < dom.topbar.offsetHeight + 54 || rect.bottom > viewHeight - 96) {
         activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
@@ -3502,7 +3507,7 @@
       return;
     }
     const deckRect = dom.playerDeck.getBoundingClientRect();
-    const shouldShow = deckRect.bottom < 72;
+    const shouldShow = deckRect.bottom < dom.topbar.offsetHeight + 16;
     dom.mobileMiniPlayer.classList.toggle('hidden', !shouldShow);
   }
 
@@ -3516,6 +3521,32 @@
       state.mobileMiniRaf = 0;
       updateMobileMiniVisibility();
     });
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+    } catch {
+      // The workbench can still copy the selection when the Clipboard API fails.
+    }
+
+    const previousFocus = document.activeElement;
+    const helper = document.createElement('textarea');
+    helper.value = text;
+    helper.readOnly = true;
+    helper.style.position = 'fixed';
+    helper.style.opacity = '0';
+    document.body.appendChild(helper);
+    try {
+      helper.select();
+      if (!document.execCommand('copy')) throw new Error('复制失败');
+    } finally {
+      helper.remove();
+      previousFocus?.focus({ preventScroll: true });
+    }
   }
 
   async function handleCopyMarkdown() {
@@ -3534,22 +3565,10 @@
     const markdown = lines.join('\n');
 
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(markdown);
-      } else {
-        const helper = document.createElement('textarea');
-        helper.value = markdown;
-        helper.setAttribute('readonly', '');
-        helper.style.position = 'fixed';
-        helper.style.opacity = '0';
-        document.body.appendChild(helper);
-        helper.select();
-        document.execCommand('copy');
-        helper.remove();
-      }
+      await copyText(markdown);
       showToast(`已复制 ${podcast.sentences.length} 句 Markdown 剧本`);
     } catch {
-      showToast('浏览器未授予剪贴板权限，请手动选择字幕复制');
+      showToast('复制剧本失败，请手动选择字幕复制');
     }
   }
 
@@ -3607,15 +3626,9 @@
   }
 
   function detectLlmPresetId(baseURL) {
-    const normalized = normalizeBaseUrlForMatch(baseURL);
-    if (!normalized) return 'custom';
-    for (const preset of LLM_PRESETS) {
-      if (!preset.baseURL) continue;
-      const target = normalizeBaseUrlForMatch(preset.baseURL);
-      if (normalized === target || (preset.id === 'deepseek' && normalized === `${target}/v1`)) {
-        return preset.id;
-      }
-    }
+    const normalized = normalizeEndpointForBinding(baseURL);
+    const preset = LLM_PRESETS.find(item => item.baseURL && normalizeEndpointForBinding(item.baseURL) === normalized);
+    if (preset) return preset.id;
     return 'custom';
   }
 
@@ -3629,41 +3642,116 @@
     }
   }
 
-  function applyLlmPreset(presetId) {
-    const preset = LLM_PRESETS.find((item) => item.id === presetId);
-    if (!preset) return;
-    const prevBase = normalizeEndpointForBinding(dom.settingBaseUrl.value);
-    const nextBase = preset.id === 'custom' ? '' : normalizeEndpointForBinding(preset.baseURL);
-    const hadKey = Boolean(dom.settingApiKey.value.trim());
-    const endpointChanged = Boolean(
-      (prevBase && prevBase !== nextBase) ||
-      (state.modalLlmKeyEndpoint && state.modalLlmKeyEndpoint !== nextBase)
-    );
-    if (preset.id !== 'custom') {
-      dom.settingBaseUrl.value = preset.baseURL;
-    } else if (endpointChanged) {
-      dom.settingBaseUrl.value = '';
+  async function persistLlmProfiles(active, profiles) {
+    const serialized = JSON.stringify({ version: 1, active: active.baseURL, profiles: [...profiles.values()] });
+    if (window.inkcastDesktop?.isDesktop) {
+      await window.inkcastDesktop.saveLlmProfiles(serialized);
+    } else {
+      localStorage.setItem(STORAGE_KEYS.llmProfiles, serialized);
     }
-    if (hadKey && endpointChanged) {
-      dom.settingApiKey.value = '';
-      dom.settingModel.value = '';
-      state.modalLlmKeyEndpoint = '';
-    } else if (hadKey && !state.modalLlmKeyEndpoint && nextBase) {
-      state.modalLlmKeyEndpoint = nextBase;
+    // Only retire the three old keys after their replacement was saved.
+    for (const key of ['apiKey', 'baseURL', 'model']) writeStorage(STORAGE_KEYS[key], '');
+  }
+
+  // Drafts move to the end of the map when selected. Keep the display number
+  // with the saved endpoint so switches and restarts keep the same label.
+  function numberCustomLlmProfiles(profiles) {
+    const used = new Set();
+    const unnumbered = [];
+    for (const [endpoint, profile] of profiles) {
+      if (!endpoint || detectLlmPresetId(endpoint) !== 'custom') continue;
+      const number = state.llmProfiles.get(endpoint)?.customNumber;
+      if (Number.isSafeInteger(number) && number > 0 && !used.has(number)) {
+        profile.customNumber = number;
+        used.add(number);
+      } else {
+        unnumbered.push(profile);
+      }
     }
-    updateLlmPresetSelection(preset.id);
-    setTestStatus(dom.llmTestStatus, '', '');
-    syncModelPickerForBase('llm');
-    if (hadKey && endpointChanged) {
-      setTestStatus(dom.llmModelsStatus, '', `已切换为「${preset.label}」，为防密钥串发已清空旧 Key，请填写对应 API Key`);
-      (preset.id === 'custom' ? dom.settingBaseUrl : dom.settingApiKey).focus();
-    } else if (preset.id === 'custom') {
-      dom.settingBaseUrl.focus();
+    let next = 1;
+    for (const profile of unnumbered) {
+      while (used.has(next)) next++;
+      profile.customNumber = next++;
     }
   }
 
+  async function restoreLlmProfiles() {
+    const legacy = { apiKey: readStorage(STORAGE_KEYS.apiKey), baseURL: readStorage(STORAGE_KEYS.baseURL), model: readStorage(STORAGE_KEYS.model) };
+    const legacyKey = normalizeEndpointForBinding(legacy.baseURL);
+    state.llm = legacy;
+    state.llmProfiles = new Map([[legacyKey, legacy]]);
+    try {
+      const raw = window.inkcastDesktop?.isDesktop ? await window.inkcastDesktop.readLlmProfiles() : localStorage.getItem(STORAGE_KEYS.llmProfiles);
+      if (raw != null) {
+        const stored = JSON.parse(raw);
+        if (stored?.version !== 1 || typeof stored.active !== 'string' || !Array.isArray(stored.profiles)) throw new Error();
+        const profiles = new Map();
+        for (const profile of stored.profiles) {
+          if (!profile || !['apiKey', 'baseURL', 'model'].every(key => typeof profile[key] === 'string')) throw new Error();
+          profiles.set(normalizeEndpointForBinding(profile.baseURL), profile);
+        }
+        const active = profiles.get(normalizeEndpointForBinding(stored.active));
+        if (!active) throw new Error();
+        state.llm = active;
+        state.llmProfiles = profiles;
+      }
+    } catch {
+      state.llmReadFailed = true;
+      showToast('无法读取已有模型设置，请检查本机存储后重新打开拾声集');
+    }
+    numberCustomLlmProfiles(state.llmProfiles);
+    if (!state.llmReadFailed && state.llm === legacy && Object.values(legacy).some(Boolean)) {
+      try { await persistLlmProfiles(legacy, state.llmProfiles); }
+      catch {
+        state.llmMigrationPending = true;
+        showToast('旧模型配置仍可使用，重新保存配置可完成迁移');
+      }
+    }
+  }
+
+  function invalidateModelRequests() {
+    state.modelRequestGeneration++;
+    state.llmModelsCache.clear();
+    for (const btn of [dom.btnFetchLlmModels, dom.btnFetchVisionModels, dom.btnTestLlm]) btn.disabled = false;
+    for (const status of [dom.llmTestStatus, dom.llmModelsStatus, dom.visionModelsStatus]) setTestStatus(status, '', '');
+    renderLlmModelOptions();
+    renderVisionModelOptions();
+  }
+
+  function rememberLlmDraft() {
+    const snapshot = { ...readLlmFormSnapshot(), baseURL: state.modalBaseURL };
+    const key = normalizeEndpointForBinding(snapshot.baseURL);
+    if (snapshot.apiKey || snapshot.model || state.llmDrafts.has(key)) {
+      state.llmDrafts.delete(key);
+      state.llmDrafts.set(key, snapshot);
+    }
+  }
+
+  function showLlmProfile(baseURL) {
+    const key = normalizeEndpointForBinding(baseURL);
+    const profile = state.llmDrafts.get(key);
+    dom.settingBaseUrl.value = baseURL;
+    state.modalBaseURL = baseURL;
+    dom.settingApiKey.value = profile?.apiKey || '';
+    dom.settingModel.value = profile?.model || '';
+    state.modalLlmKeyEndpoint = dom.settingApiKey.value ? key : '';
+    resetSecretFieldVisibility(dom.settingApiKey, dom.btnToggleKeyVisible);
+    updateLlmPresetSelection(detectLlmPresetId(baseURL));
+    invalidateModelRequests();
+    syncModelPickerForBase('llm');
+  }
+
+  function applyLlmPreset(presetId) {
+    const preset = LLM_PRESETS.find(item => item.id === presetId);
+    if (!preset) return;
+    rememberLlmDraft();
+    const latestCustom = preset.id === 'custom' && [...state.llmDrafts.values()].reverse()
+      .find(profile => profile.baseURL && detectLlmPresetId(profile.baseURL) === 'custom');
+    showLlmProfile(preset.baseURL || latestCustom?.baseURL || '');
+  }
+
   function modelCacheKey(scope, baseURL) {
-    return `${scope}:${normalizeBaseUrlForMatch(baseURL)}`;
+    return `${scope}:${normalizeEndpointForBinding(baseURL)}`;
   }
 
   function renderLlmModelOptions() {
@@ -3751,6 +3839,7 @@
   }
 
   async function handleFetchModels(scope = 'llm') {
+    const generation = state.modelRequestGeneration;
     const isVision = scope === 'vision';
     const btn = isVision ? dom.btnFetchVisionModels : dom.btnFetchLlmModels;
     const statusEl = isVision ? dom.visionModelsStatus : dom.llmModelsStatus;
@@ -3811,6 +3900,7 @@
         body: JSON.stringify(body),
       });
 
+      if (generation !== state.modelRequestGeneration) return;
       const targetBase = isVision
         ? (visionSnap.baseURL || llmSnap.baseURL)
         : llmSnap.baseURL;
@@ -3851,7 +3941,7 @@
         if (dom.settingModelFilter) dom.settingModelFilter.value = '';
         renderLlmModelOptions();
         if (data.models?.length && !data.models.some((m) => m.id === dom.settingModel.value.trim())) {
-          if (data.models.length === 1) {
+          if (data.models.length === 1 && dom.settingModel.value.trim() === llmSnap.model) {
             dom.settingModel.value = data.models[0].id;
             dom.settingModelSelect.value = data.models[0].id;
           }
@@ -3866,9 +3956,9 @@
         }
       }
     } catch (err) {
-      setTestStatus(statusEl, 'error', err.message || '获取模型列表失败');
+      if (generation === state.modelRequestGeneration) setTestStatus(statusEl, 'error', err.message || '获取模型列表失败');
     } finally {
-      btn.disabled = false;
+      if (generation === state.modelRequestGeneration) btn.disabled = false;
     }
   }
 
@@ -4096,6 +4186,7 @@
   }
 
   async function handleTestLlmConnection() {
+    const generation = state.modelRequestGeneration;
     const snapshot = readLlmFormSnapshot();
     if (snapshot.apiKey && !snapshot.baseURL) {
       setTestStatus(dom.llmTestStatus, 'error', '填写 API Key 时，请先选择上方厂商预设或填写对应的 Base URL');
@@ -4115,11 +4206,12 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...buildCredsPayload(snapshot), verifyChat: true }),
       });
+      if (generation !== state.modelRequestGeneration || snapshot.model !== dom.settingModel.value.trim()) return;
       setTestStatus(dom.llmTestStatus, 'ok', `所选模型可用 · ${data.model} · ${data.latencyMs}ms`);
     } catch (err) {
-      setTestStatus(dom.llmTestStatus, 'error', err.message || '模型连接测试失败');
+      if (generation === state.modelRequestGeneration && snapshot.model === dom.settingModel.value.trim()) setTestStatus(dom.llmTestStatus, 'error', err.message || '模型连接测试失败');
     } finally {
-      dom.btnTestLlm.disabled = false;
+      if (generation === state.modelRequestGeneration) dom.btnTestLlm.disabled = false;
     }
   }
 
@@ -4153,11 +4245,79 @@
   }
 
   function updateApiKeyStatus() {
-    const configured = Boolean(state.apiKey && state.apiKey.trim());
+    const { apiKey, baseURL, model } = buildCredsPayload();
+    let provider = '服务端配置';
+    if (baseURL) {
+      const id = detectLlmPresetId(baseURL);
+      provider = id === 'custom' ? `自定义 ${state.llm.customNumber}` : LLM_PRESETS.find(p => p.id === id).label;
+    }
+    const status = state.llmSummaryStatus;
+    const configured = apiKey ? Boolean(baseURL) : status?.serverConfigured === true;
+    let active;
+    if (!status) {
+      active = baseURL ? `配置待确认 · ${provider}` : '服务端配置待确认';
+    } else if (status.modelValid === false) {
+      active = provider + ' · 模型名称无效';
+    } else if (configured) {
+      const source = !apiKey && baseURL ? '（服务端配置）' : '';
+      const label = model || '服务端默认模型';
+      active = provider + source + ' · ' + label;
+    } else {
+      active = baseURL ? `尚未配置 · ${provider}` : '尚未配置';
+    }
+
     const ttsId = resolveEffectiveTtsProviderId();
-    dom.apiKeyStatusDot.classList.toggle('is-configured', configured);
-    dom.btnSettings.title = `模型：${state.model || '服务端默认'}（${configured ? '本地 Key 已配置' : '留空将尝试服务端 .env'}）｜ 语音：${TTS_SHORT_LABELS[ttsId] || ttsId}`;
+    dom.apiKeyStatusDot.classList.toggle('is-configured', configured && status?.modelValid === true);
+    dom.btnSettings.title = `当前剧本模型：${active} ｜ 语音：${TTS_SHORT_LABELS[ttsId] || ttsId}`;
+    dom.btnSettings.setAttribute('aria-label', '模型与语音，' + dom.btnSettings.title);
+    document.getElementById('settingsModelLabel').textContent = active;
+    document.getElementById('activeLlmSummary').textContent = '当前使用：' + active;
     updateConfirmTtsBadge();
+  }
+
+  function isLocalModelPage() {
+    return window.inkcastDesktop?.isDesktop || ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+  }
+
+  async function sealLanSummary(model, baseURL) {
+    const { publicKey } = await apiJson('/api/llm/summary-public-key');
+    const receiver = Uint8Array.from(atob(publicKey), char => char.charCodeAt(0));
+    const { box, randomBytes } = window.nacl;
+    const sender = box.keyPair();
+    const nonce = randomBytes(box.nonceLength);
+    const input = new TextEncoder().encode(JSON.stringify({ model, baseURL }));
+    const encrypted = box(input, nonce, receiver, sender.secretKey);
+    const base64 = bytes => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
+    return { sender: base64(sender.publicKey), nonce: base64(nonce), box: base64(encrypted) };
+  }
+
+  async function refreshLlmServerStatus() {
+    const active = state.llm;
+    const { apiKey, baseURL, model } = buildCredsPayload(active);
+    // A credential saved in another local profile must never be sent as a model name.
+    const localPage = isLocalModelPage();
+    const clientSecrets = collectKnownClientSecrets();
+    const invalid = model && (localPage ? clientSecrets.some(secret => model.includes(secret))
+      : !window.InkCastPublicModel.isPublicModel(model, clientSecrets));
+    state.llmSummaryStatus = invalid ? { modelValid: false } : null;
+    updateApiKeyStatus();
+    if (invalid) return;
+    try {
+      const route = localPage ? '/api/llm/config-status' : '/api/llm/config-status/lan';
+      const query = localPage ? { baseURL, model } : await sealLanSummary(model || '', apiKey ? '' : baseURL || '');
+      if (state.llm !== active) return;
+      const status = await apiJson(route, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(query),
+      });
+      if (state.llm === active && typeof status?.serverConfigured === 'boolean' && typeof status.modelValid === 'boolean') {
+        state.llmSummaryStatus = status;
+        updateApiKeyStatus();
+      }
+    } catch {
+      // Leave the server status unconfirmed when the workbench cannot reach it.
+    }
   }
 
   function resetSecretFieldVisibility(inputEl, btnEl) {
@@ -4185,6 +4345,7 @@
   }
 
   function applyVisionPreset(presetId) {
+    invalidateModelRequests();
     const preset = VISION_PRESETS.find((item) => item.id === presetId);
     if (!preset) return;
     const prevBase = normalizeEndpointForBinding(dom.settingVisionBaseUrl?.value);
@@ -4218,16 +4379,8 @@
   }
 
   function openSettingsModal(initialTab = 'llm', { expandVision = false } = {}) {
-    dom.settingApiKey.value = state.apiKey;
-    dom.settingBaseUrl.value = state.baseURL || '';
-    dom.settingModel.value = state.model || '';
-    state.modalLlmKeyEndpoint = dom.settingApiKey.value.trim()
-      ? normalizeEndpointForBinding(dom.settingBaseUrl.value)
-      : '';
-    updateLlmPresetSelection(detectLlmPresetId(dom.settingBaseUrl.value));
-    resetSecretFieldVisibility(dom.settingApiKey, dom.btnToggleKeyVisible);
-    setTestStatus(dom.llmTestStatus, '', '');
-    syncModelPickerForBase('llm');
+    state.llmDrafts = new Map(state.llmProfiles);
+    showLlmProfile(state.llm.baseURL);
 
     if (dom.settingVisionApiKey) {
       dom.settingVisionApiKey.value = state.visionConfig.apiKey || '';
@@ -4284,12 +4437,16 @@
   }
 
   function closeSettingsModal() {
+    if (state.savingSettings) return;
+    invalidateModelRequests();
+    state.llmDrafts.clear();
     dom.settingsModal.classList.add('hidden');
     dom.btnSettings.focus();
   }
 
-  function saveSettings(e) {
+  async function saveSettings(e) {
     e.preventDefault();
+    if (state.savingSettings) return;
     const llm = readLlmFormSnapshot();
     const visionApiKey = dom.settingVisionApiKey?.value.trim() || '';
     const visionBaseURL = dom.settingVisionBaseUrl?.value.trim() || '';
@@ -4322,10 +4479,37 @@
     }
     const tts = readTtsFormSnapshot();
 
-    state.apiKey = llm.apiKey;
-    state.baseURL = llm.baseURL;
-    state.model = llm.model;
-    state.modalLlmKeyEndpoint = llm.apiKey ? normalizeEndpointForBinding(llm.baseURL) : '';
+    rememberLlmDraft();
+    const profiles = new Map(state.llmDrafts);
+    profiles.set(normalizeEndpointForBinding(llm.baseURL), llm);
+    numberCustomLlmProfiles(profiles);
+    const changed = llm.baseURL !== state.llm.baseURL || [...profiles].some(([key, profile]) => {
+      const previous = state.llmProfiles.get(key);
+      return !previous || profile.apiKey !== previous.apiKey || profile.model !== previous.model ||
+        profile.baseURL !== previous.baseURL;
+    });
+    if (changed || state.llmMigrationPending) {
+      if (state.llmReadFailed) {
+        switchSettingsTab('llm');
+        setTestStatus(dom.llmTestStatus, 'error', '已有模型设置未能读取，请检查本机存储后重新打开拾声集');
+        return;
+      }
+      state.savingSettings = true;
+      dom.settingsModal.inert = true;
+      try {
+        await persistLlmProfiles(llm, profiles);
+        state.llmMigrationPending = false;
+      } catch {
+        switchSettingsTab('llm');
+        setTestStatus(dom.llmTestStatus, 'error', '模型设置未保存，请检查本机存储权限后重试');
+        return;
+      } finally {
+        state.savingSettings = false;
+        dom.settingsModal.inert = false;
+      }
+    }
+    state.llm = llm;
+    state.llmProfiles = profiles;
     state.visionConfig = {
       apiKey: visionApiKey,
       baseURL: visionBaseURL,
@@ -4344,15 +4528,12 @@
     }
     state.modalTtsSpeedChanged = false;
 
-    writeStorage(STORAGE_KEYS.apiKey, state.apiKey);
-    writeStorage(STORAGE_KEYS.baseURL, state.baseURL);
-    writeStorage(STORAGE_KEYS.model, state.model);
     saveVisionConfigToStorage();
     saveTtsConfigToStorage();
 
-    updateApiKeyStatus();
-    dom.settingsModal.classList.add('hidden');
+    closeSettingsModal();
     showToast(`配置已保存 · 语音：${TTS_SHORT_LABELS[tts.provider] || tts.provider}`);
+    await refreshLlmServerStatus();
   }
 
   function setCollectionModalColor(color) {
@@ -4376,6 +4557,50 @@
     }
   }
 
+  function resetNameSuggestion() {
+    state.collectionModal.nameRequest?.abort();
+    state.collectionModal.nameRequest = null;
+    state.collectionModal.suggestedName = '';
+    dom.btnSuggestNewName.disabled = false;
+    dom.newNameSuggestion.classList.add('hidden');
+    dom.btnUseNewName.classList.add('hidden');
+  }
+
+  async function suggestNewName() {
+    const modal = state.collectionModal;
+    if (modal.mode !== 'create' || modal.nameRequest || modal.submitting) return;
+    const topic = dom.collectionNameInput.value.trim();
+    const description = dom.collectionDescInput.value.trim();
+    if ([topic, description].some(containsClientSecretOrPath)) {
+      showCollectionModalError('请先移除名称或简介中的密钥、接口地址或本地路径');
+      return;
+    }
+    resetNameSuggestion();
+    showCollectionModalError('');
+    const request = new AbortController();
+    modal.nameRequest = request;
+    dom.btnSuggestNewName.disabled = true;
+    dom.newNameSuggestion.classList.remove('hidden');
+    dom.newNameResult.textContent = '正在推荐名称…';
+    try {
+      const suggestion = await apiJson('/api/collections/suggest', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: request.signal,
+        body: JSON.stringify({ mode: 'create', topic, description, ...buildCredsPayload() }),
+      });
+      if (request.signal.aborted) return;
+      modal.suggestedName = suggestion.suggestedName;
+      dom.newNameResult.textContent = [suggestion.suggestedName, suggestion.reason].filter(Boolean).join(' · ');
+      dom.btnUseNewName.classList.remove('hidden');
+    } catch (err) {
+      if (!request.signal.aborted) dom.newNameResult.textContent = err.message || '推荐失败，可手动填写合集名称';
+    } finally {
+      if (modal.nameRequest === request) {
+        modal.nameRequest = null;
+        dom.btnSuggestNewName.disabled = false;
+      }
+    }
+  }
+
   function openCollectionModal({ mode = 'create', collection = null } = {}) {
     if (!dom.collectionModal) return;
     state.collectionModal.mode = mode;
@@ -4383,6 +4608,8 @@
     state.collectionModal.submitting = false;
 
     const isEdit = mode === 'edit' && Boolean(collection);
+    resetNameSuggestion();
+    dom.btnSuggestNewName.classList.toggle('hidden', isEdit);
     dom.collectionModalTitle.textContent = isEdit ? '编辑合集' : '新建合集';
     dom.collectionModalSubtitle.textContent = isEdit ? '修改合集名称、简介或色标印记' : '按主题整理已生成的双人播客';
     dom.btnSaveCollectionModal.textContent = isEdit ? '保存修改' : '创建合集';
@@ -4399,6 +4626,7 @@
 
   function closeCollectionModal() {
     if (!dom.collectionModal) return;
+    resetNameSuggestion();
     dom.collectionModal.classList.add('hidden');
     state.collectionModal.submitting = false;
   }
@@ -5290,12 +5518,7 @@
     const url = state.lanCompanion.url;
     if (!url) return;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-      } else if (dom.lanCompanionUrlInput) {
-        dom.lanCompanionUrlInput.select();
-        document.execCommand('copy');
-      }
+      await copyText(url);
       showToast('已复制手机随身听链接');
     } catch {
       if (dom.lanCompanionUrlInput) {
@@ -5315,6 +5538,12 @@
   }
 
   function bindEvents() {
+    if (window.ResizeObserver) {
+      new window.ResizeObserver(() => {
+        document.documentElement.style.setProperty('--topbar-height', dom.topbar.offsetHeight + 'px');
+        scheduleMobileMiniVisibility();
+      }).observe(dom.topbar, { box: 'border-box' });
+    }
     dom.tabBtnUrl.addEventListener('click', () => switchTab('url'));
     dom.tabBtnText.addEventListener('click', () => switchTab('text'));
     if (dom.tabBtnImage) dom.tabBtnImage.addEventListener('click', () => switchTab('image'));
@@ -5843,6 +6072,13 @@
 
     if (dom.btnCloseCollectionModal) dom.btnCloseCollectionModal.addEventListener('click', closeCollectionModal);
     if (dom.btnCancelCollectionModal) dom.btnCancelCollectionModal.addEventListener('click', closeCollectionModal);
+    dom.btnSuggestNewName.addEventListener('click', suggestNewName);
+    dom.btnUseNewName.addEventListener('click', () => {
+      if (state.collectionModal.suggestedName) dom.collectionNameInput.value = state.collectionModal.suggestedName;
+      resetNameSuggestion();
+      dom.collectionNameInput.focus();
+    });
+    for (const field of [dom.collectionNameInput, dom.collectionDescInput]) field.addEventListener('input', resetNameSuggestion);
     if (dom.collectionForm) dom.collectionForm.addEventListener('submit', handleSaveCollectionModal);
     if (dom.collectionModal) {
       dom.collectionModal.addEventListener('click', (e) => {
@@ -5909,6 +6145,7 @@
     });
     if (dom.settingVisionBaseUrl) {
       dom.settingVisionBaseUrl.addEventListener('input', () => {
+        invalidateModelRequests();
         updateVisionPresetSelection(detectVisionPresetId(dom.settingVisionBaseUrl.value, dom.settingVisionModel?.value));
         syncModelPickerForBase('vision');
       });
@@ -5924,6 +6161,7 @@
       });
     }
     dom.settingApiKey.addEventListener('input', () => {
+      invalidateModelRequests();
       state.modalLlmKeyEndpoint = dom.settingApiKey.value.trim()
         ? normalizeEndpointForBinding(dom.settingBaseUrl.value)
         : '';
@@ -5931,6 +6169,7 @@
     });
     if (dom.settingVisionApiKey) {
       dom.settingVisionApiKey.addEventListener('input', () => {
+        invalidateModelRequests();
         state.modalVisionKeyEndpoint = dom.settingVisionApiKey.value.trim()
           ? normalizeEndpointForBinding(dom.settingVisionBaseUrl?.value)
           : '';
@@ -5938,9 +6177,13 @@
       });
     }
     dom.settingBaseUrl.addEventListener('input', () => {
-      updateLlmPresetSelection(detectLlmPresetId(dom.settingBaseUrl.value));
-      setTestStatus(dom.llmTestStatus, '', '');
-      syncModelPickerForBase('llm');
+      const next = dom.settingBaseUrl.value;
+      if (normalizeEndpointForBinding(state.modalBaseURL) !== normalizeEndpointForBinding(next)) {
+        rememberLlmDraft();
+        showLlmProfile(next);
+      } else {
+        state.modalBaseURL = next;
+      }
     });
     if (dom.btnFetchLlmModels) {
       dom.btnFetchLlmModels.addEventListener('click', () => handleFetchModels('llm'));
@@ -6033,13 +6276,14 @@
   }
 
   async function bootstrap() {
+    await restoreLlmProfiles();
     state.audioEngine = window.PodcastAudioEngine?.createAudioEngine(dom.mainAudio, {
       onPhaseChange: handleAudioPhaseChange,
     }) || null;
     updateBgmButton();
     initWaveformBars();
     hydrateTtsControlsFromCatalog();
-    updateApiKeyStatus();
+    void refreshLlmServerStatus();
     updatePodcastStyleUI();
     updateTextCounter();
     renderImageSelection();

@@ -10,6 +10,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { extractArticle } = require('../src/services/extractor');
 const { makeMp3 } = require('./helpers/mp3Fixtures');
 const { completion, response } = require('./helpers/llmFixture');
+const { browserFixture } = require('./helpers/browserFixture');
 const { upstreamError } = require('../src/services/providerHttp');
 
 const apiKey = 'offline-credential';
@@ -111,7 +112,7 @@ test('更新路由只解析明确的 force 值，检查器异常时仍返回 HTT
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       success: true, data: {
-        currentVersion: '1.1.0', checked: false, hasUpdate: false, offline: true,
+        currentVersion: '1.1.1', checked: false, hasUpdate: false, offline: true,
         message: '暂无法连接更新服务，请稍后重试', downloadPageUrl: 'https://podcast.ai955.xyz/#onboarding',
         releaseUrl: 'https://github.com/Alex-955/Podcast-Generator/releases/latest', notes: [],
       },
@@ -140,7 +141,7 @@ test('更新路由使用注入的传输，离线重试可恢复，后续强制�
   online = true;
   const result = await query('?podcast=private-value');
   assert.deepEqual(result, {
-    currentVersion: '1.1.0', latestVersion: '1.2.0', checked: true, hasUpdate: true, offline: false,
+    currentVersion: '1.1.1', latestVersion: '1.2.0', checked: true, hasUpdate: true, offline: false,
     source: 'official', notes: ['更新说明'], releaseDate: '', checkedAt: new Date(result.checkedAt).toISOString(),
     downloadPageUrl: 'https://podcast.ai955.xyz/#onboarding',
     releaseUrl: 'https://github.com/Alex-955/Podcast-Generator/releases/latest',
@@ -543,6 +544,370 @@ test('模型配置目录屏蔽误填为模型名称的带空白凭据', async t 
   const { data } = await (await fetch(base + '/api/tts/providers')).json();
   assert.equal(data.items.find(item => item.id === 'minimax').defaultModel, 'speech-2.8-turbo');
   assert.ok(!JSON.stringify(data).includes(secret));
+});
+
+test('当前使用摘要独立报告服务端 Key 的接口绑定和模型名校验，仅返回两个布尔值', async t => {
+  const endpoint = 'https://gateway.invalid/private-alpha';
+  const otherEndpoint = 'https://gateway.invalid/private-beta';
+  const serverKey = 'offline-server-key';
+  const voiceKey = 'offline-voice-key';
+  setEnv(t, { LLM_BASE_URL: endpoint, LLM_MODEL: '', DEEPSEEK_API_KEY: '', MINIMAX_API_KEY: voiceKey });
+  async function check(body, serverConfigured, modelValid) {
+    const result = await request('llm/config-status', 200, body);
+    assert.deepEqual(result, { success: true, data: { serverConfigured, modelValid } });
+  }
+  await check({ baseURL: endpoint, apiKey: 'ignored-fixture-key' }, false, true);
+  process.env.DEEPSEEK_API_KEY = serverKey;
+  await check({}, true, true);
+  await check({ baseURL: '', model: '' }, true, true);
+  await check({ baseURL: endpoint + '/v1/', model: 'vendor/model:fast' }, true, true);
+  await check({ baseURL: otherEndpoint, model: 'vendor/model:fast' }, false, true);
+  await check({ baseURL: otherEndpoint, model: serverKey }, false, false);
+  await check({ baseURL: otherEndpoint, apiKey: 'offline-client-key', model: 'offline-client-key' }, false, false);
+  await check({ baseURL: endpoint, model: 'a'.repeat(160) }, true, true);
+  for (const model of [null, 42, false, {}, [], ' ', 'file:local', 'vendor/../model', 'a'.repeat(161),
+    serverKey, 'vendor/' + voiceKey, 'sk-abcdef']) {
+    await check({ baseURL: endpoint, model }, true, false);
+  }
+  process.env.LLM_MODEL = serverKey;
+  await check({ baseURL: '', model: '' }, true, false);
+  await check({ baseURL: otherEndpoint, model: 'vendor/model:fast' }, false, true);
+});
+
+function modelSummaries(page) {
+  const button = page.id('btnSettings');
+  return [page.id('settingsModelLabel').textContent, page.id('activeLlmSummary').textContent,
+    button.title, button.getAttribute('aria-label')];
+}
+
+test('四处当前使用摘要等待本机校验，保存、重开和旧配置恢复都使用校验结果', async t => {
+  const serverKey = '07f65e13-761b-45d6-a8fb-919a713d4a92';
+  const endpoint = 'https://gateway.invalid/private-alpha';
+  setEnv(t, { DEEPSEEK_API_KEY: serverKey, LLM_BASE_URL: endpoint, LLM_MODEL: '' });
+
+  function open(storage) {
+    let pending;
+    const page = browserFixture('index', { storage, fetchData(url, opts) {
+      if (url !== '/api/llm/config-status') return { items: [] };
+      pending = { ...Promise.withResolvers(), opts };
+      return pending.promise;
+    } });
+    async function confirm(expectedBody) {
+      assert.ok(pending, '工作台应请求本机校验');
+      const { opts, resolve } = pending;
+      assert.deepEqual(JSON.parse(opts.body), expectedBody);
+      const response = await fetch(base + '/api/llm/config-status', opts);
+      assert.equal(response.status, 200);
+      const { data } = await response.json();
+      resolve(data);
+      await new Promise(done => setImmediate(done));
+    }
+    return { page, confirm };
+  }
+
+  async function check(ui, baseURL, model, valid) {
+    const { page } = ui;
+    const dot = page.id('apiKeyStatusDot').classList;
+    for (const text of modelSummaries(page)) assert.ok(!text.includes(model), '确认前回显了原值');
+    assert.equal(dot.contains('is-configured'), false);
+    await ui.confirm({ baseURL, model });
+    for (const text of modelSummaries(page)) {
+      assert.ok(!text.includes('gateway.invalid') && !text.includes(serverKey));
+      if (valid) assert.ok(text.includes(model));
+      else {
+        assert.match(text, /模型名称无效/);
+        assert.ok(!text.includes(model));
+      }
+    }
+    assert.equal(dot.contains('is-configured'), valid);
+  }
+
+  const saved = new Map();
+  await t.test('服务端假 Key 误填模型后保存并重开', async () => {
+    const ui = open(saved);
+    await ui.page.start();
+    await ui.confirm({});
+    await ui.page.id('btnSettings').fire('click');
+    const address = ui.page.id('settingBaseUrl');
+    address.value = endpoint;
+    await address.fire('input');
+    assert.equal(ui.page.id('settingApiKey').value, '');
+    const model = ui.page.id('settingModel');
+    model.value = serverKey;
+    await model.fire('input');
+    const saving = ui.page.id('settingsForm').fire('submit');
+    await new Promise(done => setImmediate(done));
+    await check(ui, endpoint, serverKey, false);
+    await saving;
+    assert.equal(ui.page.id('settingsModal').classList.contains('hidden'), true);
+    const reopened = open(saved);
+    await reopened.page.start();
+    await check(reopened, endpoint, serverKey, false);
+  });
+
+  await t.test('客户端空 Key 从旧配置恢复服务端假 Key', async () => {
+    const ui = open(new Map(Object.entries({ ai_podcast_baseurl: endpoint, ai_podcast_model: serverKey })));
+    await ui.page.start();
+    await check(ui, endpoint, serverKey, false);
+  });
+
+  await t.test('自定义模型名和长度边界与服务端一致', async () => {
+    const customBase = 'https://other-gateway.invalid/private-beta';
+    for (const [model, valid] of [['tenant/MASK-ENCODER-v2', true], ['publisher/family/model-v2', true],
+      ['publisher/model:free', true], ['vendor/model-2026-11-30', true], ['vendor/model-v2.4.1', true],
+      ['m'.repeat(159), true], ['m'.repeat(160), true], ['m'.repeat(161), false]]) {
+      const ui = open(new Map(Object.entries({ ai_podcast_baseurl: customBase, ai_podcast_model: model,
+        ai_podcast_apikey: 'offline-client-fixture' })));
+      await ui.page.start();
+      await check(ui, customBase, model, valid);
+    }
+  });
+});
+
+test('局域网工作台保存并重开配置，四处模型摘要和状态点一致，自动请求不含候选原文或 Key', async t => {
+  const hostname = '192.0.2.17';
+  const serverKey = '52af671b-fc21-4cbf-9449-6046a60c49f1';
+  const clientKey = 'f73c42ef-5a8d-48c1-a64b-5acba44ea5ec';
+  const serverURL = 'https://server-gateway.invalid/private-alpha';
+  const clientURL = 'https://client-gateway.invalid/private-beta';
+  setEnv(t, { LLM_BASE_URL: serverURL, LLM_MODEL: '', DEEPSEEK_API_KEY: serverKey });
+
+  const upstream = t.mock.fn(async () => response(completion('ok')));
+  const dataDir = fs.mkdtempSync(path.join(root, 'lan-summary-'));
+  async function listen(port) {
+    const app = require('../server').createApp({ dataDir, taskManager: {}, isLoopbackRequest: () => false, llmRequest: upstream });
+    const server = app.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+    return server;
+  }
+  let lastSealedRequest;
+  let listener = await listen(0);
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const port = listener.address().port;
+  const host = hostname + ':' + port;
+
+  async function post(url, options) {
+    // Only Host and Origin use the LAN address. The socket stays on loopback.
+    const req = require('node:http').request({ host: '127.0.0.1', port, path: url, method: options.method, agent: false,
+      headers: { ...options.headers, Host: host, Origin: 'http://' + host, 'Sec-Fetch-Site': 'same-origin' } });
+    const received = once(req, 'response');
+    req.end(options.body);
+    const [res] = await received;
+    const json = await require('node:stream/consumers').json(res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(json.success, true);
+    return { res, json };
+  }
+
+  function open(storage, model) {
+    const requests = [];
+    const pending = [];
+    const page = browserFixture('index', { storage, hostname, fetchData(url, options) {
+      requests.push([url, options]);
+      if (!['/api/llm/summary-public-key', '/api/llm/config-status/lan'].includes(url)) return { items: [] };
+      const reply = Promise.withResolvers();
+      pending.push({ options, url, reply });
+      return reply.promise;
+    } });
+
+    async function confirm() {
+      while (pending.length) {
+        const { options, url, reply } = pending.shift();
+        const { res, json } = await post(url, options);
+        assert.equal(res.headers['cache-control'], 'no-store');
+        assert.deepEqual(Object.keys(json).sort(), ['data', 'success']);
+        if (url === '/api/llm/summary-public-key') {
+          assert.deepEqual(Object.keys(json.data), ['publicKey']);
+          assert.equal(Buffer.from(json.data.publicKey, 'base64').length, 32);
+        } else {
+          assert.deepEqual(Object.keys(json.data).sort(), ['modelValid', 'serverConfigured']);
+          assert.ok(Object.values(json.data).every(value => typeof value === 'boolean'));
+          const sealed = JSON.parse(options.body);
+          assert.deepEqual(Object.keys(sealed).sort(), ['box', 'nonce', 'sender']);
+          lastSealedRequest = options;
+        }
+        reply.resolve(json.data);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      for (const [url, options] of requests) {
+        const wire = JSON.stringify([url, options]);
+        assert.ok(!['/api/llm/test', '/api/llm/models'].includes(url), '普通保存或重开不应调用厂商');
+        for (const value of [model, serverKey, clientKey, serverURL, clientURL, process.env.DEEPSEEK_API_KEY].filter(Boolean)) {
+          assert.ok(!wire.includes(value) && !wire.includes(encodeURIComponent(value)), '自动请求泄露了候选原文或 Key');
+        }
+      }
+    }
+    return { page, confirm };
+  }
+
+  async function check(ui, model, valid) {
+    const { page } = ui;
+    function assertPrivate() {
+      for (const text of modelSummaries(page)) {
+        for (const value of [serverKey, clientKey, serverURL, clientURL, process.env.DEEPSEEK_API_KEY].filter(Boolean)) {
+          assert.ok(!text.includes(value));
+        }
+        if (!valid) assert.ok(!text.includes(model));
+      }
+      if (!valid) assert.equal(page.id('apiKeyStatusDot').classList.contains('is-configured'), false);
+    }
+    assertPrivate();
+    assert.equal(page.id('apiKeyStatusDot').classList.contains('is-configured'), false);
+    for (const text of modelSummaries(page)) assert.ok(!text.includes(model), '确认前不应回显模型名');
+    await ui.confirm();
+    assertPrivate();
+    for (const text of modelSummaries(page)) {
+      if (valid) assert.ok(text.includes(model), '已配置的模型应显示在四处摘要');
+      else assert.match(text, /模型名称无效/);
+    }
+    assert.equal(page.id('apiKeyStatusDot').classList.contains('is-configured'), valid);
+  }
+
+  async function save(storage, model, key, url, valid) {
+    const ui = open(storage, model);
+    await ui.page.start();
+    await ui.confirm();
+    await ui.page.id('btnSettings').fire('click');
+    for (const [id, value] of [['settingBaseUrl', url], ['settingApiKey', key], ['settingModel', model]]) {
+      const field = ui.page.id(id);
+      field.value = value;
+      await field.fire('input');
+    }
+    const saving = ui.page.id('settingsForm').fire('submit');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.page.id('settingsModal').classList.contains('hidden'), true);
+    await check(ui, model, valid);
+    await saving;
+  }
+
+  async function reopen(storage, model, valid) {
+    const ui = open(storage, model);
+    await ui.page.start();
+    await check(ui, model, valid);
+  }
+
+  await t.test('工作台按顺序加载实际交付的加密脚本和模型校验脚本', async () => {
+    const origin = 'http://127.0.0.1:' + port;
+    const html = await (await fetch(origin)).text();
+    const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => match[1]);
+    for (const [asset, source] of [['model-box.js', 'tweetnacl/nacl-fast.min.js'],
+      ['publicModel.js', '../src/services/publicModel']]) {
+      assert.ok(scripts.includes(asset) && scripts.indexOf(asset) < scripts.indexOf('app.js'));
+      const res = await fetch(origin + '/' + asset);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type'), /javascript/);
+      assert.equal(await res.text(), fs.readFileSync(require.resolve(source), 'utf8'));
+    }
+  });
+
+  await t.test('未选模型时按服务端默认模型及当前接口绑定决定状态', async t => {
+    setEnv(t, { LLM_MODEL: '' });
+    for (const [url, defaultModel, expected] of [[serverURL, 'publisher/model', true],
+      [clientURL, 'publisher/model', false], [serverURL, serverKey, false]]) {
+      process.env.LLM_MODEL = defaultModel;
+      const ui = open(new Map([['ai_podcast_baseurl', url]]), '');
+      await ui.page.start();
+      await ui.confirm();
+      assert.equal(ui.page.id('apiKeyStatusDot').classList.contains('is-configured'), expected);
+      for (const text of modelSummaries(ui.page)) {
+        assert.ok(!text.includes(serverKey) && !text.includes(url));
+        assert.match(text, expected ? /服务端默认模型/ : /尚未配置|模型名称无效/);
+      }
+    }
+  });
+
+  const cases = [];
+  for (const model of ['publisher/model:free', 'tenant/MASK-ENCODER-v2']) {
+    cases.push(['服务端 Key · ' + model, model, '', serverURL, true],
+      ['客户端 Key · ' + model, model, clientKey, clientURL, true, '']);
+  }
+  const longModel = 'publisher/team/assistant-multilingual-instruct-2026-v2.4:preview';
+  cases.push(['服务端短 Key 与大小写不同的模型名', 'tenant/MASK-ENCODER-v2', '', serverURL, true, 'mask-encoder'],
+    ['服务端短 Key 原样出现在模型名中', 'tenant/mask-encoder-v2', '', serverURL, false, 'mask-encoder'],
+    ['服务端 UUID 形状 Key 与长模型名', longModel, '', serverURL, true],
+    ['客户端自定义接口和 Key 与服务端 UUID 形状 Key 并存', longModel, clientKey, clientURL, true],
+    ['使用客户端接口时模型包含服务端 Key', 'tenant/' + serverKey, clientKey, clientURL, false],
+    ['仅服务端持有的 Key 误填', serverKey, '', '', false],
+    ['模型路径包含仅服务端持有的 Key', 'vendor/' + serverKey, '', '', false],
+    ['仅服务端持有的完整接口地址误填', serverURL, '', '', false],
+    ['客户端 Key 误填', clientKey, clientKey, clientURL, false],
+    ['客户端完整接口地址误填', clientURL, clientKey, clientURL, false]);
+
+  for (const [label, model, key, url, valid, configuredKey] of cases) {
+    await t.test(label, async t => {
+      if (configuredKey !== undefined) setEnv(t, { DEEPSEEK_API_KEY: configuredKey });
+      const storage = new Map();
+      await save(storage, model, key, url, valid);
+      await reopen(storage, model, valid);
+    });
+  }
+
+  await t.test('此前合法的模型名成为服务端 Key，原浏览器重开时隐藏原名', async t => {
+    const model = 'publisher/model:free';
+    const storage = new Map();
+    await save(storage, model, '', serverURL, true);
+    setEnv(t, { DEEPSEEK_API_KEY: model });
+    await reopen(storage, model, false);
+  });
+
+  await t.test('合法名称直接保存；篡改密文和服务重启后的旧密文均无法点亮状态', async t => {
+    const model = 'ABC/XYZ/model';
+    const storage = new Map();
+    setEnv(t, { DEEPSEEK_API_KEY: 'abc/xyz' });
+    await save(storage, model, '', serverURL, true);
+    const original = lastSealedRequest;
+    const sealed = JSON.parse(original.body);
+    const bytes = Buffer.from(sealed.box, 'base64');
+    bytes[0] ^= 1;
+    const route = '/api/llm/config-status/lan';
+    for (const box of [bytes.toString('base64'), 'A'.repeat(16388)]) {
+      const result = await post(route, { ...original, body: JSON.stringify({ ...sealed, box }) });
+      assert.deepEqual(result.json.data, { modelValid: false, serverConfigured: false });
+    }
+    await reopen(storage, model, true);
+    assert.notEqual(original.body, lastSealedRequest.body, '相同模型的两次请求应使用独立密文');
+    await new Promise(resolve => listener.close(resolve));
+    listener = await listen(port);
+    await reopen(storage, model, true);
+    assert.deepEqual((await post(route, original)).json.data, { modelValid: false, serverConfigured: false });
+    process.env.DEEPSEEK_API_KEY = model;
+    await reopen(storage, model, false);
+  });
+
+  await t.test('旧版局域网配置中的服务端 Key 误填', async () => {
+    const legacy = new Map(Object.entries({ ai_podcast_baseurl: serverURL, ai_podcast_model: serverKey }));
+    await reopen(legacy, serverKey, false);
+  });
+  assert.equal(upstream.mock.callCount(), 0);
+});
+
+test('局域网明文模型、跨域或无来源的校验请求被拒绝，旧字符标记无法确认模型', async t => {
+  const app = require('../server').createApp({ taskManager: {}, isLoopbackRequest: () => false });
+  const listener = app.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const remote = 'http://127.0.0.1:' + listener.address().port;
+  const route = '/api/llm/config-status';
+  const raw = { model: 'offline-candidate' };
+  const range = { modelRange: { maxLength: 16, letters: 1, pairs: 1 } };
+  for (const [url, headers, body] of [
+    [remote + route, {}, raw], [base + route, { Origin: 'https://outside.invalid' }, raw],
+    [remote + route + '/lan', {}, raw], [base + route + '/lan', {}, raw],
+    [remote + route + '/lan', {}, range],
+    [remote + route + '/lan', { Origin: 'https://outside.invalid' }, range],
+    [remote + route + '/lan', { 'Sec-Fetch-Site': 'cross-site' }, range],
+  ]) {
+    const res = await fetch(url, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    assert.equal(res.status, 403);
+    const json = await res.json();
+    assert.equal(json.data, undefined);
+    assert.ok(!JSON.stringify(json).includes('offline-candidate'));
+  }
+  const res = await fetch(remote + route + '/lan', { method: 'POST', headers: { Origin: remote,
+    'Content-Type': 'application/json' }, body: JSON.stringify(range) });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).data, { serverConfigured: false, modelValid: false });
 });
 
 test('模型连接测试校验绑定与鉴权，404/405 时尝试一个 token 的对话', async t => {

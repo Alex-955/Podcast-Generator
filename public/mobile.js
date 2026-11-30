@@ -1,6 +1,12 @@
 (function () {
   'use strict';
 
+  if (new URLSearchParams(window.location.search).has('t')) {
+    // A scanner's preview may run JS before handing its current URL to Chrome.
+    // Keep the pairing link through that handoff, then clean the address bar.
+    window.addEventListener('click', () => window.history.replaceState(null, '', '/listen'), { once: true });
+  }
+
   const SPEEDS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
   const STYLE_LABELS = {
     deep_dive: '深度主讲',
@@ -662,39 +668,42 @@
     updateMediaPositionState();
   }
 
-  async function selectEpisode(id, { autoplay = true, openDetail = true } = {}) {
-    if (!id) return;
+  async function selectEpisode(id, { autoplay = true } = {}) {
+    const episode = state.podcasts.find(item => item.id === id);
+    if (!episode) return;
     const seq = ++state.detailSeq;
+    const changed = state.currentDetailId !== id;
+    if (changed) {
+      state.currentDetailId = id;
+      state.currentDetail = episode;
+      renderEpisodeDetail(episode);
+    }
+    const audioSrc = episode.fullAudioUrl || `/podcasts/${encodeURIComponent(id)}/full_podcast.mp3`;
+    if (dom.audio.getAttribute('src') !== audioSrc) {
+      dom.audio.src = audioSrc;
+      dom.audio.playbackRate = SPEEDS[state.speedIndex];
+    }
+    // Start inside the tap handler while the browser still grants user activation.
+    if (autoplay) {
+      dom.audio.play().catch(error => {
+        if (seq === state.detailSeq && error.name !== 'AbortError') showToast('请轻触底部播放按钮开始收听');
+      });
+    }
+    setControlsEnabled(true);
+    dom.dockTitle.textContent = episode.podcastTitle || '未命名播客';
+    renderEpisodeList();
+    updateMediaMetadata(episode);
+    updateProgressUI();
 
     try {
       const detail = await companionFetch(`/api/companion/podcasts/${encodeURIComponent(id)}`);
       if (seq !== state.detailSeq) return;
       state.currentDetail = detail;
-      state.currentDetailId = detail.id;
-      setControlsEnabled(true);
-      dom.dockTitle.textContent = detail.podcastTitle || '未命名播客';
-      renderEpisodeList();
       renderEpisodeDetail(detail);
-      if (openDetail) switchView('player');
-      updateMediaMetadata(detail);
-
-      const audioSrc = detail.fullAudioUrl || `/podcasts/${encodeURIComponent(detail.id)}/full_podcast.mp3`;
-      if (dom.audio.getAttribute('src') !== audioSrc) {
-        dom.audio.src = audioSrc;
-        dom.audio.playbackRate = SPEEDS[state.speedIndex];
-      }
       updateProgressUI();
       syncTranscriptHighlight();
-
-      if (autoplay) {
-        dom.audio.play().catch(() => {
-          showToast('请轻触底部播放按钮开始收听');
-        });
-      }
     } catch (err) {
-      if (seq === state.detailSeq && err.status !== 401) {
-        showToast(err.message || '加载播客详情失败');
-      }
+      if (seq === state.detailSeq && err.status !== 401) showToast(err.message || '加载播客详情失败');
     }
   }
 
@@ -704,7 +713,7 @@
     const idx = list.findIndex((ep) => ep.id === state.currentDetailId);
     const targetIdx = idx === -1 ? 0 : idx + offset;
     if (targetIdx < 0 || targetIdx >= list.length) return false;
-    selectEpisode(list[targetIdx].id, { autoplay: true, openDetail: state.view === 'player' });
+    selectEpisode(list[targetIdx].id);
     return true;
   }
 
@@ -728,7 +737,7 @@
     renderEpisodeList();
 
     if (autoSelectFirst && !state.currentDetailId && state.podcasts.length > 0) {
-      await selectEpisode(state.podcasts[0].id, { autoplay: false, openDetail: false });
+      await selectEpisode(state.podcasts[0].id, { autoplay: false });
     }
   }
 
@@ -754,13 +763,13 @@
     dom.episodeList.addEventListener('click', (e) => {
       const card = e.target.closest('[data-podcast-id]');
       if (!card || !dom.episodeList.contains(card)) return;
-      selectEpisode(card.dataset.podcastId, { autoplay: true, openDetail: true });
+      selectEpisode(card.dataset.podcastId);
     });
 
     dom.btnPlayPause.addEventListener('click', () => {
       if (!state.currentDetailId) {
         const list = getFilteredEpisodes();
-        if (list.length > 0) selectEpisode(list[0].id, { autoplay: true, openDetail: false });
+        if (list.length > 0) selectEpisode(list[0].id);
         return;
       }
       if (dom.audio.paused || dom.audio.ended) {

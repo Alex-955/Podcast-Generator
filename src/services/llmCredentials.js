@@ -1,9 +1,9 @@
 const { InputError, filterSensitivePath, ttsSecrets } = require('./validation');
-const { checkEndpoint, redactProviderDetail } = require('./providerHttp');
+const { checkEndpoint } = require('./providerHttp');
+const { isPublicModel } = require('./publicModel');
 
 const DEFAULT_MODEL = 'deepseek-flash';
 const DEFAULT_BASE_URL = 'https://api.deepseek.com';
-const MODEL_ID = /^[\w.:-]+(?:\/[\w.:-]+)*$/;
 const VERSIONED_BASE_PATH = /\/v\d+(?:alpha|beta)?(?:\/openai)?$/i;
 
 function setting(value) {
@@ -35,12 +35,6 @@ function checkCallerKeyEndpoint(payload) {
   if (setting(payload.apiKey) && !setting(payload.baseURL)) {
     throw new InputError('填写自定义 API Key 时，请同时填写对应的接口地址（Base URL）');
   }
-}
-
-function isPublicModel(id, sensitive) {
-  return typeof id === 'string' && id.length <= 160 && !/\s/.test(id) && MODEL_ID.test(id) &&
-    !/^[a-z]:/i.test(id) && !id.split('/').some(segment => segment === '.' || segment === '..') &&
-    redactProviderDetail(id, sensitive) === id;
 }
 
 function checkPublicModel(model, sensitive) {

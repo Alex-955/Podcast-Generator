@@ -1,11 +1,12 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, screen, shell, session, protocol } = require('electron');
+const { app, BrowserWindow, Menu, dialog, screen, shell, session, protocol, ipcMain, safeStorage } = require('electron');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { MIN_WIDTH, MIN_HEIGHT, loadWindowState, saveWindowState } = require('./windowState');
-const { DESKTOP_ORIGIN, classify, guardNavigation, allowDownload } = require('./navigationGuard');
+const { DESKTOP_ORIGIN, classify, guardNavigation, guardPermissions, allowDownload } = require('./navigationGuard');
+const { registerLlmProfileStorage } = require('./llmProfileStorage');
 const { importLegacyPodcasts } = require('./migration');
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'inkcast', privileges: {
@@ -160,10 +161,11 @@ function runDesktop() {
     if (quitting) return;
     origin = DESKTOP_ORIGIN;
     protocol.handle('inkcast', request => proxyDesktopRequest(request, handle.port, desktopSessionToken));
-    session.defaultSession.setPermissionRequestHandler((_contents, _permission, respond) => respond(false));
+    guardPermissions(session.defaultSession, () => mainWindow?.webContents);
     session.defaultSession.on('will-download', (event, item, source) => {
       if (source !== mainWindow?.webContents || !allowDownload(item.getURLChain(), origin)) event.preventDefault();
     });
+    registerLlmProfileStorage({ ipcMain, safeStorage, userData, getWindow: () => mainWindow });
     setMenu();
     createWindow();
   }).catch(error => {

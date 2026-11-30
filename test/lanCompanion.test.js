@@ -126,8 +126,9 @@ function mobile(port, route, options = {}) {
 
 async function pair(port, url) {
   const res = await mobile(port, '/listen' + new URL(url).search, { headers: { connection: 'close' } });
-  assert.equal(res.status, 302);
-  assert.equal(res.headers.get('location'), '/listen');
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('location'), null);
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(res.headers.get('cache-control'), 'no-store');
   const cookie = res.headers.get('set-cookie');
   for (const flag of ['HttpOnly', 'SameSite=Strict', 'Path=/']) assert.ok(cookie.includes(flag));
@@ -218,6 +219,15 @@ test('手机服务仅放行白名单，配对保护页面、数据、音频，�
   const redirect = await mobile(port, '/?extra=private&t=abc');
   assert.equal(redirect.headers.get('location'), '/listen?t=abc');
   assert.equal((await mobile(port, '/')).headers.get('location'), '/listen');
+  const link = '/listen' + new URL(url).search;
+  const preview = await mobile(port, link, { method: 'HEAD' });
+  assert.equal(preview.status, 200);
+  const browser = await mobile(port, link, { headers: {
+    'User-Agent': 'Chrome/Android', Referer: 'https://scanner.example/', 'Sec-Fetch-Site': 'cross-site',
+  } });
+  assert.equal(await browser.text(), 'mobile.html');
+  const browserCookie = browser.headers.get('set-cookie').split(';')[0];
+  assert.equal((await mobile(port, '/api/companion/podcasts', { headers: { cookie: browserCookie } })).status, 200);
   const page = await mobile(port, '/listen');
   assert.equal(page.status, 401);
   assert.doesNotMatch(await page.text(), /<script/i);

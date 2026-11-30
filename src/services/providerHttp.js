@@ -3,7 +3,8 @@ const http = require('node:http');
 const https = require('node:https');
 const dns = require('node:dns/promises');
 const { BlockList, isIP } = require('node:net');
-const { InputError, redactSecrets } = require('./validation');
+const { InputError } = require('./validation');
+const { redactProviderDetail } = require('./publicModel');
 
 const reserved = new BlockList();
 for (const [network, bits] of [
@@ -120,20 +121,6 @@ function checkChatCompletion(data, action) {
   const reason = data?.choices?.[0]?.finish_reason;
   if (reason === 'length') throw upstreamError(`${action}结果达到模型输出长度上限，请缩短材料或更换模型后重试`, false);
   if (reason === 'content_filter') throw upstreamError(`${action}结果因服务商内容过滤而中断，请检查材料后重试`, false);
-}
-
-// Match a public URL before its non-ASCII path segments can be mistaken for local paths.
-// Stop at the query so local paths in parameter values are still redacted.
-const providerPaths = new RegExp([
-  /(https?:\/\/[^\s"'`<>),\]，。）】》」』；、?]+)/.source,
-  /(['"`])(?:file:(?:\/\/)?\/?|~[\\/]|\\\\|\/[^/\r\n"'`<>]+\/|[a-z]:(?!\/\/)[\\/])[^"'`\r\n<>]*\2/.source,
-  /\bfile:(?:\/\/)?\/?[^\s"'`<>),\]，。）】》」』；、]+/.source,
-  /(^|[\s"'`=(\[:]|[^\x00-\x7f])(?:~[\\/]|\\\\|\/[^/\s"'`<>),\]，。）】》」』；、?]+\/|[a-z]:(?!\/\/)[\\/])[^\s"'`<>),\]，。）】》」』；、]*/.source,
-].join('|'), 'giu');
-
-function redactProviderDetail(text, sensitive) {
-  return redactSecrets(text, sensitive).replace(providerPaths,
-    (match, publicUrl, quote, boundary) => publicUrl ?? (quote ? `${quote}***${quote}` : (boundary ?? '') + '***'));
 }
 
 async function withProviderResponse(endpoint, request, {
