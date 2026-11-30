@@ -4,6 +4,89 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { browserFixture } = require('./helpers/browserFixture');
 
+const summaryIds = ['settingsModelLabel', 'activeLlmSummary'];
+
+async function openModelSettings(storage, fetchData = () => ({ items: [] })) {
+  const page = browserFixture('index', { storage, fetchData });
+  await page.start();
+  await page.id('btnSettings').fire('click');
+  return page;
+}
+
+async function enterSetting(page, id, value) {
+  const field = page.id(id);
+  field.value = value;
+  await field.fire('input');
+}
+
+test('Kimi 空 Key 保存后，两处摘要能区分尚未配置和服务端配置', async () => {
+  const storage = new Map();
+  let serverEndpoint = null;
+  const fetchData = (url, opts) => {
+    if (url === '/api/llm/config-status') {
+      const { baseURL } = JSON.parse(opts.body);
+      return { serverConfigured: serverEndpoint === baseURL };
+    }
+    return { items: [] };
+  };
+  const page = await openModelSettings(storage, fetchData);
+  await page.find('[data-llm-preset="kimi"]')[0].fire('click');
+  assert.equal(page.id('settingApiKey').value, '');
+  await page.id('settingsForm').fire('submit');
+  assert.equal(page.id('settingsModal').classList.contains('hidden'), true);
+
+  for (const id of summaryIds) {
+    assert.match(page.id(id).textContent, /Kimi/);
+    assert.match(page.id(id).textContent, /尚未配置/);
+  }
+  assert.equal(page.id('apiKeyStatusDot').classList.contains('is-configured'), false);
+
+  serverEndpoint = page.id('settingBaseUrl').value;
+  const reopened = await openModelSettings(storage, fetchData);
+  assert.equal(reopened.id('settingBaseUrl').value, serverEndpoint);
+  for (const id of summaryIds) {
+    assert.match(reopened.id(id).textContent, /服务端配置/);
+    assert.doesNotMatch(reopened.id(id).textContent, /尚未配置/);
+  }
+  assert.equal(reopened.id('apiKeyStatusDot').classList.contains('is-configured'), true);
+});
+
+test('同域名不同路径的自定义接口使用相同模型时，两处摘要可区分且不暴露私有配置', async () => {
+  const storage = new Map();
+  const paths = ['private-alpha', 'private-beta'];
+  const apiKey = 'offline-fixture-key';
+  const model = 'shared-model';
+  async function saveEndpoint(path, fillCredentials) {
+    const page = await openModelSettings(storage);
+    await enterSetting(page, 'settingBaseUrl', 'https://gateway.invalid/' + path + '/v1');
+    if (fillCredentials) {
+      await enterSetting(page, 'settingApiKey', apiKey);
+      await enterSetting(page, 'settingModel', model);
+    }
+    assert.equal(page.id('settingApiKey').value, apiKey);
+    assert.equal(page.id('settingModel').value, model);
+    await page.id('settingsForm').fire('submit');
+    assert.equal(page.id('settingsModal').classList.contains('hidden'), true);
+    return summaryIds.map(id => {
+      const summary = page.id(id).textContent;
+      assert.match(summary, /自定义/);
+      assert.ok(summary.includes(model));
+      for (const privateText of ['gateway.invalid', ...paths, apiKey]) {
+        assert.ok(!summary.includes(privateText), id + ' 泄露了私有接口配置');
+      }
+      return summary;
+    });
+  }
+
+  const first = await saveEndpoint(paths[0], true);
+  const second = await saveEndpoint(paths[1], true);
+  const restored = await saveEndpoint(paths[0], false);
+  for (const [index, id] of summaryIds.entries()) {
+    assert.notEqual(first[index], second[index], id + ' 应区分两个接口');
+    assert.equal(restored[index], first[index], id + ' 切回同一接口后标识应稳定');
+  }
+});
+
 test('旧配置迁移后切换厂商、取消、迟到的模型列表和重启均保留正确的 Key 与模型', async () => {
   const storage = new Map(Object.entries({ ai_podcast_apikey: 'offline-a', ai_podcast_baseurl: 'https://api.deepseek.com',
     ai_podcast_model: 'model-a' }));
@@ -90,7 +173,7 @@ test('浏览器版新建合集可用短主题推荐、手动采用和保存，�
   const requests = [];
   let slow = false;
   const fetchData = (url, opts) => {
-    if (opts?.method === 'POST') {
+    if (opts?.method === 'POST' && url !== '/api/llm/config-status') {
       const body = JSON.parse(opts.body);
       requests.push({ url, body });
       if (url.endsWith('/suggest')) return slow ? pending.promise : { suggestedName: '书与生活', reason: '读书笔记' };

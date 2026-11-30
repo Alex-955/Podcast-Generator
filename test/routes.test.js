@@ -545,6 +545,20 @@ test('模型配置目录屏蔽误填为模型名称的带空白凭据', async t 
   assert.ok(!JSON.stringify(data).includes(secret));
 });
 
+test('当前使用摘要只返回服务端能否为所选接口提供 Key', async t => {
+  const endpoint = 'https://gateway.invalid/private-alpha';
+  setEnv(t, { LLM_BASE_URL: endpoint, DEEPSEEK_API_KEY: '' });
+  async function check(body, expected) {
+    const { data } = await request('llm/config-status', 200, body);
+    assert.deepEqual(data, { serverConfigured: expected });
+  }
+  await check({ baseURL: endpoint, apiKey: 'ignored-fixture-key' }, false);
+  process.env.DEEPSEEK_API_KEY = 'offline-server-key';
+  await check({ baseURL: '' }, true);
+  await check({ baseURL: endpoint + '/v1/' }, true);
+  await check({ baseURL: 'https://gateway.invalid/private-beta' }, false);
+});
+
 test('模型连接测试校验绑定与鉴权，404/405 时尝试一个 token 的对话', async t => {
   const endpoint = 'https://llm-service.example/api/v1/';
   setEnv(t, { DEEPSEEK_API_KEY: '', LLM_BASE_URL: endpoint, LLM_MODEL: 'server-model' });

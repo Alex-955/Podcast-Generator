@@ -19,7 +19,7 @@ const { acquireInstanceLock, withDataDirLock } = require('./src/services/instanc
 const { createCollectionStore } = require('./src/services/collectionStore');
 const { createLanCompanion } = require('./src/services/lanCompanion');
 const { suggestCollection } = require('./src/services/collectionSuggester');
-const { llmSecrets } = require('./src/services/llmCredentials');
+const { getCredentials, llmSecrets, normalizeBaseURL } = require('./src/services/llmCredentials');
 const { createTaskManager, createPodcastCatalog } = require('./src/services/taskManager');
 const { checkId, InputError, ttsSecrets } = require('./src/services/validation');
 const { createUpdateChecker, offlineResult } = require('./src/services/updateChecker');
@@ -222,6 +222,16 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
   app.post('/api/lan-companion/rotate', authorizePodcastWrite, companionControl(() => lanCompanion.rotate()));
   app.post('/api/lan-companion/select-host', authorizePodcastWrite, companionControl(({ host }) => lanCompanion.selectHost(host)));
 
+  app.post('/api/llm/config-status', (req, res) => {
+    let serverConfigured = false;
+    try {
+      const credentials = getCredentials({ baseURL: req.body?.baseURL });
+      serverConfigured = Boolean(credentials.apiKey && normalizeBaseURL(credentials.baseURL));
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+    }
+    res.set('Cache-Control', 'no-store').json({ success: true, data: { serverConfigured } });
+  });
   app.post('/api/llm/test', cancelOnDisconnect(testLlmConnection));
   app.post('/api/llm/models', cancelOnDisconnect(fetchLlmModels));
   app.post('/api/polish-text', cancelOnDisconnect(polishArticleText));

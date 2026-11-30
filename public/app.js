@@ -264,6 +264,7 @@
 
   const state = {
     llm: { apiKey: '', baseURL: '', model: '' },
+    llmServerConfigured: null,
     llmProfiles: new Map(),
     llmDrafts: new Map(),
     modelRequestGeneration: 0,
@@ -3637,6 +3638,28 @@
     for (const key of ['apiKey', 'baseURL', 'model']) writeStorage(STORAGE_KEYS[key], '');
   }
 
+  // Drafts move to the end of the map when selected. Keep the display number
+  // with the saved endpoint so switches and restarts keep the same label.
+  function numberCustomLlmProfiles(profiles) {
+    const used = new Set();
+    const unnumbered = [];
+    for (const [endpoint, profile] of profiles) {
+      if (!endpoint || detectLlmPresetId(endpoint) !== 'custom') continue;
+      const number = state.llmProfiles.get(endpoint)?.customNumber;
+      if (Number.isSafeInteger(number) && number > 0 && !used.has(number)) {
+        profile.customNumber = number;
+        used.add(number);
+      } else {
+        unnumbered.push(profile);
+      }
+    }
+    let next = 1;
+    for (const profile of unnumbered) {
+      while (used.has(next)) next++;
+      profile.customNumber = next++;
+    }
+  }
+
   async function restoreLlmProfiles() {
     const legacy = { apiKey: readStorage(STORAGE_KEYS.apiKey), baseURL: readStorage(STORAGE_KEYS.baseURL), model: readStorage(STORAGE_KEYS.model) };
     const legacyKey = normalizeEndpointForBinding(legacy.baseURL);
@@ -3660,9 +3683,9 @@
     } catch {
       state.llmReadFailed = true;
       showToast('无法读取已有模型设置，请检查本机存储后重新打开拾声集');
-      return;
     }
-    if (state.llm === legacy && Object.values(legacy).some(Boolean)) {
+    numberCustomLlmProfiles(state.llmProfiles);
+    if (!state.llmReadFailed && state.llm === legacy && Object.values(legacy).some(Boolean)) {
       try { await persistLlmProfiles(legacy, state.llmProfiles); }
       catch {
         state.llmMigrationPending = true;
@@ -4207,16 +4230,49 @@
   }
 
   function updateApiKeyStatus() {
-    const { apiKey, baseURL, model } = state.llm;
-    const provider = baseURL ? LLM_PRESETS.find(p => p.id === detectLlmPresetId(baseURL)).label : '服务端配置';
-    const active = `${provider} · ${model || '服务端默认模型'}`;
+    const { apiKey, baseURL, model } = buildCredsPayload();
+    let provider = '服务端配置';
+    if (baseURL) {
+      const id = detectLlmPresetId(baseURL);
+      provider = id === 'custom' ? `自定义 ${state.llm.customNumber}` : LLM_PRESETS.find(p => p.id === id).label;
+    }
+    const configured = apiKey ? Boolean(baseURL) : state.llmServerConfigured === true;
+    let active;
+    if (configured) {
+      const source = !apiKey && baseURL ? '（服务端配置）' : '';
+      active = `${provider}${source} · ${model || '服务端默认模型'}`;
+    } else if (!apiKey && state.llmServerConfigured === null) {
+      active = baseURL ? `服务端配置待确认 · ${provider}` : '服务端配置待确认';
+    } else {
+      active = baseURL ? `尚未配置 · ${provider}` : '尚未配置';
+    }
     const ttsId = resolveEffectiveTtsProviderId();
-    dom.apiKeyStatusDot.classList.toggle('is-configured', Boolean(apiKey));
+    dom.apiKeyStatusDot.classList.toggle('is-configured', configured);
     dom.btnSettings.title = `当前剧本模型：${active} ｜ 语音：${TTS_SHORT_LABELS[ttsId] || ttsId}`;
     dom.btnSettings.setAttribute('aria-label', '模型与语音，' + dom.btnSettings.title);
-    document.getElementById('settingsModelLabel').textContent = baseURL || model ? active : '模型与语音';
+    document.getElementById('settingsModelLabel').textContent = active;
     document.getElementById('activeLlmSummary').textContent = '当前使用：' + active;
     updateConfirmTtsBadge();
+  }
+
+  async function refreshLlmServerStatus() {
+    const active = state.llm;
+    state.llmServerConfigured = null;
+    updateApiKeyStatus();
+    if (active.apiKey.trim()) return;
+    try {
+      const status = await apiJson('/api/llm/config-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseURL: active.baseURL }),
+      });
+      if (state.llm === active && typeof status?.serverConfigured === 'boolean') {
+        state.llmServerConfigured = status.serverConfigured;
+        updateApiKeyStatus();
+      }
+    } catch {
+      // Leave the server status unconfirmed when the workbench cannot reach it.
+    }
   }
 
   function resetSecretFieldVisibility(inputEl, btnEl) {
@@ -4381,6 +4437,7 @@
     rememberLlmDraft();
     const profiles = new Map(state.llmDrafts);
     profiles.set(normalizeEndpointForBinding(llm.baseURL), llm);
+    numberCustomLlmProfiles(profiles);
     const changed = llm.baseURL !== state.llm.baseURL || [...profiles].some(([key, profile]) => {
       const previous = state.llmProfiles.get(key);
       return !previous || profile.apiKey !== previous.apiKey || profile.model !== previous.model || profile.baseURL !== previous.baseURL;
@@ -4428,9 +4485,9 @@
     saveVisionConfigToStorage();
     saveTtsConfigToStorage();
 
-    updateApiKeyStatus();
     closeSettingsModal();
     showToast(`配置已保存 · 语音：${TTS_SHORT_LABELS[tts.provider] || tts.provider}`);
+    await refreshLlmServerStatus();
   }
 
   function setCollectionModalColor(color) {
@@ -6179,7 +6236,7 @@
     updateBgmButton();
     initWaveformBars();
     hydrateTtsControlsFromCatalog();
-    updateApiKeyStatus();
+    void refreshLlmServerStatus();
     updatePodcastStyleUI();
     updateTextCounter();
     renderImageSelection();
