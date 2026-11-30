@@ -87,6 +87,54 @@ test('同域名不同路径的自定义接口使用相同模型时，两处摘�
   }
 });
 
+test('自定义接口的敏感值误填为模型时，所有摘要提示模型名称无效且状态点不亮', async t => {
+  const apiKey = 'offline-summary-fixture-key';
+  const baseURL = 'https://gateway.invalid/private-tenant/v1';
+
+  function assertInvalidSummary(page) {
+    const button = page.id('btnSettings');
+    const displays = summaryIds.map(id => [id, page.id(id).textContent]);
+    displays.push(['title', button.title], ['aria-label', button.getAttribute('aria-label')]);
+    for (const [name, text] of displays) {
+      for (const sensitive of [apiKey, 'gateway.invalid', 'private-tenant']) {
+        assert.ok(!text.includes(sensitive), name + ' 泄露了私有配置');
+      }
+      assert.match(text, /模型名称无效/, name);
+    }
+    assert.equal(page.id('apiKeyStatusDot').classList.contains('is-configured'), false);
+  }
+
+  async function assertRestoredSummary(storage) {
+    const page = browserFixture('index', { storage, fetchData: () => ({ items: [] }) });
+    await page.start();
+    assertInvalidSummary(page);
+    await page.id('btnSettings').fire('click');
+    assert.equal(page.id('settingsModal').classList.contains('hidden'), false);
+    assertInvalidSummary(page);
+  }
+
+  for (const [label, model] of [['API Key', apiKey], ['完整接口地址', baseURL]]) {
+    await t.test(label + ' 误填后保存并重开', async () => {
+      const storage = new Map();
+      const page = await openModelSettings(storage);
+      await enterSetting(page, 'settingBaseUrl', baseURL);
+      await enterSetting(page, 'settingApiKey', apiKey);
+      await enterSetting(page, 'settingModel', model);
+      await page.id('settingsForm').fire('submit');
+      assert.equal(page.id('settingsModal').classList.contains('hidden'), true);
+      assertInvalidSummary(page);
+      await assertRestoredSummary(storage);
+    });
+
+    await t.test(label + ' 从旧配置恢复', async () => {
+      const storage = new Map(Object.entries({
+        ai_podcast_apikey: apiKey, ai_podcast_baseurl: baseURL, ai_podcast_model: model,
+      }));
+      await assertRestoredSummary(storage);
+    });
+  }
+});
+
 test('旧配置迁移后切换厂商、取消、迟到的模型列表和重启均保留正确的 Key 与模型', async () => {
   const storage = new Map(Object.entries({ ai_podcast_apikey: 'offline-a', ai_podcast_baseurl: 'https://api.deepseek.com',
     ai_podcast_model: 'model-a' }));

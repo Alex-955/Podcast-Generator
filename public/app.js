@@ -4229,6 +4229,17 @@
     dom.confirmTtsBadge.textContent = `语音：${TTS_SHORT_LABELS[providerId] || providerId}`;
   }
 
+  function isSafeSummaryModel(model) {
+    // Use the service's public model ID syntax and check against all saved client credentials.
+    const modelId = /^[\w.:-]+(?:\/[\w.:-]+)*$/;
+    const credentialField = /(?:authorization|x-api-(?:access-key|app-id|key)|accessKey|appId|apiKey|baseURL|endpoint|filePath):./i;
+    const tokenValue = /sk-[\w-]{6,}|(?:api[-_]?key|token|secret):+[\w./-]{6,}/i;
+    return model.length <= 160 && modelId.test(model) &&
+      !/^[a-z]:|\bfile:|:\//i.test(model) && !model.split('/').some(part => part === '.' || part === '..') &&
+      !credentialField.test(model) && !tokenValue.test(model) &&
+      !collectKnownClientSecrets().some(secret => model.includes(secret));
+  }
+
   function updateApiKeyStatus() {
     const { apiKey, baseURL, model } = buildCredsPayload();
     let provider = '服务端配置';
@@ -4240,14 +4251,18 @@
     let active;
     if (configured) {
       const source = !apiKey && baseURL ? '（服务端配置）' : '';
-      active = `${provider}${source} · ${model || '服务端默认模型'}`;
+      active = provider + source;
     } else if (!apiKey && state.llmServerConfigured === null) {
       active = baseURL ? `服务端配置待确认 · ${provider}` : '服务端配置待确认';
     } else {
       active = baseURL ? `尚未配置 · ${provider}` : '尚未配置';
     }
+    const invalidModel = model && !isSafeSummaryModel(model);
+    if (invalidModel) active += ' · 模型名称无效';
+    else if (configured) active += ' · ' + (model || '服务端默认模型');
+
     const ttsId = resolveEffectiveTtsProviderId();
-    dom.apiKeyStatusDot.classList.toggle('is-configured', configured);
+    dom.apiKeyStatusDot.classList.toggle('is-configured', configured && !invalidModel);
     dom.btnSettings.title = `当前剧本模型：${active} ｜ 语音：${TTS_SHORT_LABELS[ttsId] || ttsId}`;
     dom.btnSettings.setAttribute('aria-label', '模型与语音，' + dom.btnSettings.title);
     document.getElementById('settingsModelLabel').textContent = active;
