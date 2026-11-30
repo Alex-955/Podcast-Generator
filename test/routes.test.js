@@ -111,7 +111,7 @@ test('更新路由只解析明确的 force 值，检查器异常时仍返回 HTT
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       success: true, data: {
-        currentVersion: '1.1.0', checked: false, hasUpdate: false, offline: true,
+        currentVersion: '1.1.1', checked: false, hasUpdate: false, offline: true,
         message: '暂无法连接更新服务，请稍后重试', downloadPageUrl: 'https://podcast.ai955.xyz/#onboarding',
         releaseUrl: 'https://github.com/Alex-955/Podcast-Generator/releases/latest', notes: [],
       },
@@ -140,7 +140,7 @@ test('更新路由使用注入的传输，离线重试可恢复，后续强制�
   online = true;
   const result = await query('?podcast=private-value');
   assert.deepEqual(result, {
-    currentVersion: '1.1.0', latestVersion: '1.2.0', checked: true, hasUpdate: true, offline: false,
+    currentVersion: '1.1.1', latestVersion: '1.2.0', checked: true, hasUpdate: true, offline: false,
     source: 'official', notes: ['更新说明'], releaseDate: '', checkedAt: new Date(result.checkedAt).toISOString(),
     downloadPageUrl: 'https://podcast.ai955.xyz/#onboarding',
     releaseUrl: 'https://github.com/Alex-955/Podcast-Generator/releases/latest',

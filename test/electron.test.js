@@ -288,7 +288,7 @@ test('已锁定的生产依赖仍须排除开发文件，外置播客目录必�
 
 test('桌面运行环境仅用于开发构建，版本、许可证与双端发布契约一致', () => {
   const pkg = require('../package.json'), lock = require('../package-lock.json');
-  assert.equal(pkg.version, '1.1.0');
+  assert.equal(pkg.version, '1.1.1');
   assert.equal(pkg.version, lock.version);
   assert.equal(pkg.license, 'GPL-3.0-only');
   assert.equal(pkg.main, 'electron/main.js');
@@ -321,4 +321,37 @@ test('桌面运行环境仅用于开发构建，版本、许可证与双端发�
 test('桌面源文件白名单与受追踪的服务文件一致', () => {
   const tracked = execFileSync('git', ['ls-files', '-z', 'src/services/*.js'], { cwd: root, encoding: 'utf8' });
   assert.deepEqual([...applicationFiles].filter(name => name.startsWith('src/services/')).sort(), tracked.split('\0').filter(Boolean).sort());
+});
+
+test('覆盖安装使用相同用户目录还原加密模型配置，凭据存储失败保留原文件', async t => {
+  const { registerLlmProfileStorage } = require('../electron/llmProfileStorage');
+  const userData = scratch(t);
+  const contents = { mainFrame: { url: 'inkcast://app/' } };
+  const event = { sender: contents, senderFrame: contents.mainFrame };
+  const safeStorage = {
+    isAsyncEncryptionAvailable: async () => true,
+    getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptStringAsync: async text => Buffer.from(Buffer.from(text).toString('base64')),
+    decryptStringAsync: async bytes => ({ result: Buffer.from(bytes.toString(), 'base64').toString() }),
+  };
+  function install() {
+    const handlers = new Map();
+    registerLlmProfileStorage({ userData, safeStorage, getWindow: () => ({ webContents: contents }),
+      ipcMain: { handle: (name, fn) => handlers.set(name, fn) } });
+    return { read: handlers.get('llm-profiles:read'), save: handlers.get('llm-profiles:save') };
+  }
+  const first = install();
+  const data = JSON.stringify({ profiles: [{ apiKey: 'offline-demo-key' }], version: 1 });
+  assert.equal(await first.read(event), null);
+  await first.save(event, data);
+  const second = install();
+  assert.equal(await second.read(event), data);
+  const file = path.join(userData, 'llm-profiles.enc');
+  assert.ok(!fs.readFileSync(file).includes('offline-demo-key'));
+  safeStorage.isAsyncEncryptionAvailable = async () => false;
+  await assert.rejects(second.save(event, 'replacement'), /安全保存/);
+  assert.equal(await second.read(event), data);
+  await assert.rejects(second.read({ ...event, senderFrame: { url: 'inkcast://app/' } }), /仅工作台/);
+  contents.mainFrame.url = 'inkcast://app/podcasts/';
+  await assert.rejects(second.read(event), /仅工作台/);
 });

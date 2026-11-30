@@ -11,7 +11,7 @@ const official = 'https://podcast.ai955.xyz/latest.json';
 const github = 'https://api.github.com/repos/Alex-955/Podcast-Generator/releases/latest';
 const downloadPageUrl = 'https://podcast.ai955.xyz/#onboarding';
 const releaseUrl = 'https://github.com/Alex-955/Podcast-Generator/releases/latest';
-const currentVersion = '1.1.0';
+const { version: currentVersion } = require('../package.json');
 const offline = {
   currentVersion, checked: false, hasUpdate: false, offline: true,
   message: '暂无法连接更新服务，请稍后重试', downloadPageUrl, releaseUrl, notes: [],
@@ -100,7 +100,7 @@ test('GitHub 请求仅附版本和媒体类型，发布说明移除 Markdown 与
       body: '## 变更\r\n\r\n* [指南](https://example.invalid/guide)\n1. 修复 <b>问题</b>\n- Bearer abcdefg' };
   });
   assert.deepEqual(calls[1], [github, { method: 'GET', headers: {
-    'User-Agent': 'InkCast/1.1.0', Accept: 'application/vnd.github+json',
+    'User-Agent': 'InkCast/' + currentVersion, Accept: 'application/vnd.github+json',
   }, timeoutMs: 6000, maxBytes: 262144 }]);
   assert.deepEqual(result, {
     currentVersion, latestVersion: '1.1.2', checked: true, hasUpdate: true, offline: false, source: 'github',

@@ -226,6 +226,17 @@ button {
   transition: transform 180ms var(--ease-snap), background-color 180ms ease, border-color 180ms ease;
 }
 
+#settingsModelLabel {
+  max-width: clamp(6em, 22vw, 20em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#activeLlmSummary {
+  overflow-wrap: anywhere;
+}
+
 .btn-settings:hover {
   background: #FFFFFF;
   border-color: rgba(26, 25, 22, 0.28);

@@ -305,7 +305,10 @@ function createLanCompanion({ manager, getManager = () => manager, collectionSto
         if (typeof token === 'string' && timingSafeEqual(digest(token), digest(state.pairToken))) {
           const nonce = randomBytes(32).toString('hex');
           state.paired = true;
-          return res.cookie(COOKIE, nonce + '.' + sign(nonce).toString('hex'), COOKIE_FLAGS).redirect('/listen');
+          // A scanner may preview this URL in a separate cookie jar, and Chrome
+          // may withhold a Strict cookie on a cross-site redirect chain.
+          res.cookie(COOKIE, nonce + '.' + sign(nonce).toString('hex'), COOKIE_FLAGS);
+          return sendAsset(res, 'mobile.html');
         }
         res.clearCookie(COOKIE, COOKIE_FLAGS);
       } else if (paired(req)) {

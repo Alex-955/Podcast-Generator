@@ -51,7 +51,7 @@
             <circle cx="9" cy="7" r="2.5" fill="var(--bg-canvas)"></circle>
             <circle cx="15" cy="17" r="2.5" fill="var(--bg-canvas)"></circle>
           </svg>
-          <span>模型与语音</span>
+          <span id="settingsModelLabel">模型与语音</span>
           <span id="apiKeyStatusDot" class="status-dot" aria-hidden="true"></span>
         </button>
       </div>
@@ -570,6 +570,7 @@
             <!-- Tab 1：剧本模型 -->
             <div id="settingsPanelLlm" class="settings-panel is-active" role="tabpanel" aria-labelledby="settingsTabLlm">
               <div class="form-field">
+                <strong id="activeLlmSummary" class="form-label"></strong>
                 <span class="form-label">厂商快捷预设</span>
                 <div class="preset-strip" id="llmPresetStrip" role="group" aria-label="大模型厂商快捷预设">
                   <button type="button" class="preset-pill is-active" data-llm-preset="deepseek">DeepSeek · 推荐</button>
@@ -590,7 +591,7 @@
                   <input type="password" id="settingApiKey" class="field-input" placeholder="sk-xxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false">
                   <button type="button" id="btnToggleKeyVisible" class="btn-reveal" aria-label="显示或隐藏 API Key">显示</button>
                 </div>
-                <p class="form-help">仅存于本机浏览器，绝不写入任务记录；留空将使用服务端 .env 配置。</p>
+                <p class="form-help">按接口分别保存在本机。桌面版加密保存，浏览器版保存在当前浏览器。</p>
               </div>
 
               <div class="form-field">
@@ -807,7 +808,7 @@
 
             <div class="settings-version-bar" aria-label="版本与更新">
               <div class="settings-version-main">
-                <span class="settings-version-label">当前版本 <strong id="settingsCurrentVersion">v1.1.0</strong></span>
+                <span class="settings-version-label">当前版本 <strong id="settingsCurrentVersion">v1.1.1</strong></span>
                 <label class="version-auto-check" for="settingAutoCheckUpdates">
                   <input type="checkbox" id="settingAutoCheckUpdates" checked>
                   <span>启动时自动检查更新</span>
@@ -847,9 +848,16 @@
         <form id="collectionForm" class="modal-form" novalidate>
           <div class="modal-scroll">
             <div class="form-field">
-              <label for="collectionNameInput" class="form-label">合集名称</label>
+              <div class="label-with-toggle">
+                <label for="collectionNameInput" class="form-label">合集名称</label>
+                <button type="button" id="btnSuggestNewName" class="btn btn-subtle btn-sm">AI 推荐名称</button>
+              </div>
               <input type="text" id="collectionNameInput" class="field-input" placeholder="例如：技术播客、商业思考、人物长谈" autocomplete="off" spellcheck="false">
               <p class="form-help">1~30 字，不可与已有合集重名。</p>
+              <div id="newNameSuggestion" class="hidden" aria-live="polite">
+                <span id="newNameResult"></span>
+                <button type="button" id="btnUseNewName" class="btn btn-subtle btn-sm hidden">采用名称</button>
+              </div>
             </div>
 
             <div class="form-field">
@@ -1045,9 +1053,9 @@
 
         <div class="modal-scroll update-modal-scroll">
           <div class="update-version-compare">
-            <span id="updateCurrentVersionBadge" class="meta-pill">当前 v1.1.0</span>
+            <span id="updateCurrentVersionBadge" class="meta-pill">当前 v1.1.1</span>
             <span class="update-version-arrow" aria-hidden="true">→</span>
-            <span id="updateLatestVersionBadge" class="meta-pill is-update-target">最新 v1.1.0</span>
+            <span id="updateLatestVersionBadge" class="meta-pill is-update-target">最新 v1.1.1</span>
             <span id="updateReleaseDate" class="update-release-date hidden"></span>
           </div>
 
