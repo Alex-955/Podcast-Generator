@@ -19,7 +19,7 @@ const { acquireInstanceLock, withDataDirLock } = require('./src/services/instanc
 const { createCollectionStore } = require('./src/services/collectionStore');
 const { createLanCompanion } = require('./src/services/lanCompanion');
 const { suggestCollection } = require('./src/services/collectionSuggester');
-const { getCredentials, llmSecrets, normalizeBaseURL } = require('./src/services/llmCredentials');
+const { DEFAULT_MODEL, getCredentials, isPublicModel, llmSecrets, normalizeBaseURL } = require('./src/services/llmCredentials');
 const { createTaskManager, createPodcastCatalog } = require('./src/services/taskManager');
 const { checkId, InputError, ttsSecrets } = require('./src/services/validation');
 const { createUpdateChecker, offlineResult } = require('./src/services/updateChecker');
@@ -201,18 +201,17 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
   }));
   app.use('/api', express.json({ limit: '10mb' }), checkAvailable, withManagerAccess);
 
+  function isLocalPage(req) {
+    const host = req.hostname?.toLowerCase();
+    const origin = req.get('origin');
+    return ['localhost', '127.0.0.1', '[::1]', req.socket.localAddress].includes(host) &&
+      (!origin || origin === req.protocol + '://' + req.get('host')) && req.get('sec-fetch-site') !== 'cross-site';
+  }
+
   const companionControl = action => async (req, res) => {
     res.set('Cache-Control', 'no-store');
-    // The portable server has no desktop-session header. A browser page must
-    // not inherit local control privileges just because its socket is loopback.
-    if (!desktopSessionToken && isLoopbackRequest(req)) {
-      const host = req.hostname?.toLowerCase();
-      const origin = req.get('origin');
-      const localHost = ['localhost', '127.0.0.1', '[::1]', req.socket.localAddress].includes(host);
-      if (!localHost || (origin && origin !== req.protocol + '://' + req.get('host')) ||
-          req.get('sec-fetch-site') === 'cross-site') {
-        return res.status(403).json({ success: false, error: '请通过本机拾声集页面操作' });
-      }
+    if (!desktopSessionToken && isLoopbackRequest(req) && !isLocalPage(req)) {
+      return res.status(403).json({ success: false, error: '请通过本机拾声集页面操作' });
     }
     res.json({ success: true, data: await action(req.body || {}) });
   };
@@ -223,14 +222,24 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
   app.post('/api/lan-companion/select-host', authorizePodcastWrite, companionControl(({ host }) => lanCompanion.selectHost(host)));
 
   app.post('/api/llm/config-status', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const payload = req.body || {};
+    const { baseURL, model = '' } = payload;
+    const localPage = desktopSessionToken || (isLoopbackRequest(req) && isLocalPage(req));
+    if (model !== '' && !localPage) {
+      return res.status(403).json({ success: false, error: '请通过本机拾声集页面确认模型名称' });
+    }
     let serverConfigured = false;
     try {
-      const credentials = getCredentials({ baseURL: req.body?.baseURL });
+      const credentials = getCredentials({ baseURL });
       serverConfigured = Boolean(credentials.apiKey && normalizeBaseURL(credentials.baseURL));
     } catch (error) {
       if (!(error instanceof InputError)) throw error;
     }
-    res.set('Cache-Control', 'no-store').json({ success: true, data: { serverConfigured } });
+    const serverCredentials = getCredentials({});
+    const effectiveModel = model === '' ? serverCredentials.model || DEFAULT_MODEL : model;
+    const modelValid = isPublicModel(effectiveModel, llmSecrets(localPage ? payload : {}, serverCredentials));
+    res.json({ success: true, data: { serverConfigured, modelValid } });
   });
   app.post('/api/llm/test', cancelOnDisconnect(testLlmConnection));
   app.post('/api/llm/models', cancelOnDisconnect(fetchLlmModels));

@@ -6,7 +6,11 @@ const { browserFixture } = require('./helpers/browserFixture');
 
 const summaryIds = ['settingsModelLabel', 'activeLlmSummary'];
 
-async function openModelSettings(storage, fetchData = () => ({ items: [] })) {
+function configuredModelStatus(url) {
+  return url === '/api/llm/config-status' ? { serverConfigured: false, modelValid: true } : { items: [] };
+}
+
+async function openModelSettings(storage, fetchData = configuredModelStatus) {
   const page = browserFixture('index', { storage, fetchData });
   await page.start();
   await page.id('btnSettings').fire('click');
@@ -25,7 +29,7 @@ test('Kimi 空 Key 保存后，两处摘要能区分尚未配置和服务端配�
   const fetchData = (url, opts) => {
     if (url === '/api/llm/config-status') {
       const { baseURL } = JSON.parse(opts.body);
-      return { serverConfigured: serverEndpoint === baseURL };
+      return { serverConfigured: serverEndpoint === baseURL, modelValid: true };
     }
     return { items: [] };
   };
@@ -49,6 +53,22 @@ test('Kimi 空 Key 保存后，两处摘要能区分尚未配置和服务端配�
     assert.doesNotMatch(reopened.id(id).textContent, /尚未配置/);
   }
   assert.equal(reopened.id('apiKeyStatusDot').classList.contains('is-configured'), true);
+});
+
+test('迟到的模型名和 Key 确认不会覆盖新保存的空 Key Kimi', async () => {
+  const oldBase = 'https://old-gateway.invalid/v1';
+  const storage = new Map(Object.entries({ ai_podcast_baseurl: oldBase, ai_podcast_model: 'old-model' }));
+  const late = Promise.withResolvers();
+  const page = await openModelSettings(storage, (url, opts) => {
+    if (url === '/api/llm/config-status' && JSON.parse(opts.body).baseURL === oldBase) return late.promise;
+    return configuredModelStatus(url);
+  });
+  await page.find('[data-llm-preset="kimi"]')[0].fire('click');
+  await page.id('settingsForm').fire('submit');
+  late.resolve({ serverConfigured: true, modelValid: true });
+  await new Promise(resolve => setImmediate(resolve));
+  for (const id of summaryIds) assert.match(page.id(id).textContent, /尚未配置 · Kimi API/);
+  assert.equal(page.id('apiKeyStatusDot').classList.contains('is-configured'), false);
 });
 
 test('同域名不同路径的自定义接口使用相同模型时，两处摘要可区分且不暴露私有配置', async () => {
@@ -147,7 +167,7 @@ test('旧配置迁移后切换厂商、取消、迟到的模型列表和重启�
       assert.equal(JSON.parse(opts.body).apiKey, 'offline-a');
       return pending.promise;
     }
-    return { items: [] };
+    return configuredModelStatus(url);
   };
   const open = async () => {
     const page = browserFixture('index', { storage, desktop, fetchData });

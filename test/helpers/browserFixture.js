@@ -7,7 +7,7 @@ const { load } = require('cheerio');
 
 // Bind the shipped scripts to the controls in their actual HTML. Layout, media
 // decoding and the OS credential store are outside this offline interaction test.
-function browserFixture(page, { storage = new Map(), desktop, fetchData, search = '' } = {}) {
+function browserFixture(page, { storage = new Map(), desktop, fetchData, search = '', hostname = '127.0.0.1' } = {}) {
   const dir = path.join(__dirname, '../../public');
   const html = load(fs.readFileSync(path.join(dir, page + '.html'), 'utf8'));
   const wrappers = new WeakMap();
@@ -43,7 +43,7 @@ function browserFixture(page, { storage = new Map(), desktop, fetchData, search 
   const document = { ...element(), getElementById: id => find('#' + id)[0], querySelectorAll: find,
     querySelector: selector => find(selector)[0], createElement: () => element(), createElementNS: () => element(),
     createTextNode: () => element(), createDocumentFragment: () => element(), documentElement: element(), body: element() };
-  const window = { ...element(), location: { search }, history: { replaceState() {} }, setTimeout() {}, clearTimeout() {},
+  const window = { ...element(), location: { search, hostname }, history: { replaceState() {} }, setTimeout() {}, clearTimeout() {},
     scrollTo() {}, requestAnimationFrame() {}, innerWidth: 1024, innerHeight: 768,
     InputSource: require('../../public/inputSource'), inkcastDesktop: desktop };
   const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),

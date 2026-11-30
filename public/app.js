@@ -264,7 +264,7 @@
 
   const state = {
     llm: { apiKey: '', baseURL: '', model: '' },
-    llmServerConfigured: null,
+    llmSummaryStatus: null,
     llmProfiles: new Map(),
     llmDrafts: new Map(),
     modelRequestGeneration: 0,
@@ -4229,17 +4229,6 @@
     dom.confirmTtsBadge.textContent = `语音：${TTS_SHORT_LABELS[providerId] || providerId}`;
   }
 
-  function isSafeSummaryModel(model) {
-    // Use the service's public model ID syntax and check against all saved client credentials.
-    const modelId = /^[\w.:-]+(?:\/[\w.:-]+)*$/;
-    const credentialField = /(?:authorization|x-api-(?:access-key|app-id|key)|accessKey|appId|apiKey|baseURL|endpoint|filePath):./i;
-    const tokenValue = /sk-[\w-]{6,}|(?:api[-_]?key|token|secret):+[\w./-]{6,}/i;
-    return model.length <= 160 && modelId.test(model) &&
-      !/^[a-z]:|\bfile:|:\//i.test(model) && !model.split('/').some(part => part === '.' || part === '..') &&
-      !credentialField.test(model) && !tokenValue.test(model) &&
-      !collectKnownClientSecrets().some(secret => model.includes(secret));
-  }
-
   function updateApiKeyStatus() {
     const { apiKey, baseURL, model } = buildCredsPayload();
     let provider = '服务端配置';
@@ -4247,22 +4236,23 @@
       const id = detectLlmPresetId(baseURL);
       provider = id === 'custom' ? `自定义 ${state.llm.customNumber}` : LLM_PRESETS.find(p => p.id === id).label;
     }
-    const configured = apiKey ? Boolean(baseURL) : state.llmServerConfigured === true;
+    const status = state.llmSummaryStatus;
+    const configured = apiKey ? Boolean(baseURL) : status?.serverConfigured === true;
     let active;
-    if (configured) {
+    if (!status) {
+      active = baseURL ? `配置待确认 · ${provider}` : '服务端配置待确认';
+    } else if (status.modelValid === false) {
+      active = provider + ' · 模型名称无效';
+    } else if (configured) {
       const source = !apiKey && baseURL ? '（服务端配置）' : '';
-      active = provider + source;
-    } else if (!apiKey && state.llmServerConfigured === null) {
-      active = baseURL ? `服务端配置待确认 · ${provider}` : '服务端配置待确认';
+      const label = status.modelValid ? (model || '服务端默认模型') : '请在本机确认模型名';
+      active = provider + source + ' · ' + label;
     } else {
       active = baseURL ? `尚未配置 · ${provider}` : '尚未配置';
     }
-    const invalidModel = model && !isSafeSummaryModel(model);
-    if (invalidModel) active += ' · 模型名称无效';
-    else if (configured) active += ' · ' + (model || '服务端默认模型');
 
     const ttsId = resolveEffectiveTtsProviderId();
-    dom.apiKeyStatusDot.classList.toggle('is-configured', configured && !invalidModel);
+    dom.apiKeyStatusDot.classList.toggle('is-configured', configured && status?.modelValid === true);
     dom.btnSettings.title = `当前剧本模型：${active} ｜ 语音：${TTS_SHORT_LABELS[ttsId] || ttsId}`;
     dom.btnSettings.setAttribute('aria-label', '模型与语音，' + dom.btnSettings.title);
     document.getElementById('settingsModelLabel').textContent = active;
@@ -4272,17 +4262,26 @@
 
   async function refreshLlmServerStatus() {
     const active = state.llm;
-    state.llmServerConfigured = null;
+    const { apiKey, baseURL, model } = buildCredsPayload(active);
+    // A credential saved in another local profile must never be sent as a model name.
+    const containsClientSecret = model && collectKnownClientSecrets().some(secret => model.includes(secret));
+    state.llmSummaryStatus = containsClientSecret ? { modelValid: false } : null;
     updateApiKeyStatus();
-    if (active.apiKey.trim()) return;
+    if (containsClientSecret) return;
+    const localPage = window.inkcastDesktop?.isDesktop || ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+    // Restoring settings in a LAN browser must not send a potential credential over Wi-Fi.
+    const query = localPage ? { baseURL, model } : (apiKey ? {} : { baseURL });
     try {
       const status = await apiJson('/api/llm/config-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ baseURL: active.baseURL }),
+        body: JSON.stringify(query),
       });
-      if (state.llm === active && typeof status?.serverConfigured === 'boolean') {
-        state.llmServerConfigured = status.serverConfigured;
+      if (state.llm === active && typeof status?.serverConfigured === 'boolean' && typeof status.modelValid === 'boolean') {
+        state.llmSummaryStatus = {
+          serverConfigured: status.serverConfigured,
+          modelValid: model && !localPage ? null : status.modelValid,
+        };
         updateApiKeyStatus();
       }
     } catch {
