@@ -15,6 +15,21 @@ test('顶栏允许长模型名换行，窄屏也不使用单行省略号', () =>
   assert.match(rules, /overflow-wrap:\s*anywhere/);
 });
 
+test('手机顶栏的按钮保持同排，带前缀的短模型名可用设置按钮的整行宽度', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/style.css'), 'utf8');
+  const phone = (css.match(/@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\n\}/g) || []).join('\n');
+  assert.doesNotMatch(phone, /\.topbar\s*\{[^}]*flex-wrap:\s*wrap\b/);
+  assert.doesNotMatch(phone, /\.topbar-meta\s*\{[^}]*display:\s*contents/);
+  assert.match(phone, /\.topbar-meta\s*\{[^}]*flex-wrap:\s*nowrap/);
+  assert.match(phone, /\.btn-settings\s*\{[^}]*display:\s*grid/);
+  const label = phone.match(/\.btn-settings > span:not\(\.status-dot\)\s*\{([^}]+)\}/)?.[1] || '';
+  assert.match(label, /grid-row:\s*2\b/);
+  assert.match(label, /grid-column:\s*1\s*\/\s*-1/);
+  const badge = phone.match(/\.btn-update-badge\s*\{([^}]+)\}/)?.[1] || '';
+  assert.match(badge, /flex:\s*0 0 5em/);
+  assert.match(badge, /white-space:\s*normal/);
+});
+
 function configuredModelStatus(url) {
   return url === '/api/llm/config-status' ? { serverConfigured: false, modelValid: true } : { items: [] };
 }

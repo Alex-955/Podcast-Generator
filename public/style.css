@@ -3958,24 +3958,44 @@ button {
 
 @media (max-width: 520px) {
   .topbar {
-    padding-inline: 12px;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 6px;
+    padding-inline: 6px;
+    gap: 4px;
   }
 
   .brand {
-    margin-inline-end: auto;
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .brand-title {
+    font-size: 16px;
+    line-height: 1.2;
   }
 
   .topbar-meta {
-    display: contents;
+    flex-wrap: nowrap;
+    gap: 4px;
   }
 
   .btn-settings {
-    padding: 6px 10px;
-    font-size: 12.5px;
-    gap: 5px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px 4px;
+    padding: 2px 3px;
+    font-size: 12px;
+  }
+
+  .btn-settings > svg {
+    justify-self: end;
+  }
+
+  .btn-settings > span:not(.status-dot) {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .btn-lan-companion {
+    flex-shrink: 0;
   }
 
   .lan-action-row {
@@ -4370,8 +4390,10 @@ button {
 
 @media (max-width: 520px) {
   .btn-update-badge {
-    padding: 4px 8px;
+    flex: 0 0 5em;
+    white-space: normal;
+    padding: 3px 4px;
     font-size: 11.5px;
-    gap: 5px;
+    gap: 4px;
   }
 }
