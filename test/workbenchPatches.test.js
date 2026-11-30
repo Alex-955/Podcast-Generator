@@ -2,9 +2,18 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { browserFixture } = require('./helpers/browserFixture');
 
 const summaryIds = ['settingsModelLabel', 'activeLlmSummary'];
+
+test('顶栏允许长模型名换行，窄屏也不使用单行省略号', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/style.css'), 'utf8');
+  const rules = Array.from(css.matchAll(/#settingsModelLabel\s*\{([^}]+)\}/g), match => match[1]).join('\n');
+  assert.doesNotMatch(rules, /text-overflow:\s*ellipsis|white-space:\s*nowrap/);
+  assert.match(rules, /overflow-wrap:\s*anywhere/);
+});
 
 function configuredModelStatus(url) {
   return url === '/api/llm/config-status' ? { serverConfigured: false, modelValid: true } : { items: [] };

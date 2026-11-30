@@ -373,6 +373,7 @@
   };
 
   const dom = {
+    topbar: document.querySelector('.topbar'),
     btnUpdateBadge: document.getElementById('btnUpdateBadge'),
     updateBadgeText: document.getElementById('updateBadgeText'),
     btnLanCompanion: document.getElementById('btnLanCompanion'),
@@ -3274,7 +3275,7 @@
 
       const rect = activeEl.getBoundingClientRect();
       const viewHeight = window.innerHeight || document.documentElement.clientHeight || 0;
-      if (force || rect.top < 110 || rect.bottom > viewHeight - 96) {
+      if (force || rect.top < dom.topbar.offsetHeight + 54 || rect.bottom > viewHeight - 96) {
         activeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     });
@@ -3506,7 +3507,7 @@
       return;
     }
     const deckRect = dom.playerDeck.getBoundingClientRect();
-    const shouldShow = deckRect.bottom < 72;
+    const shouldShow = deckRect.bottom < dom.topbar.offsetHeight + 16;
     dom.mobileMiniPlayer.classList.toggle('hidden', !shouldShow);
   }
 
@@ -5537,6 +5538,12 @@
   }
 
   function bindEvents() {
+    if (window.ResizeObserver) {
+      new window.ResizeObserver(() => {
+        document.documentElement.style.setProperty('--topbar-height', dom.topbar.offsetHeight + 'px');
+        scheduleMobileMiniVisibility();
+      }).observe(dom.topbar, { box: 'border-box' });
+    }
     dom.tabBtnUrl.addEventListener('click', () => switchTab('url'));
     dom.tabBtnText.addEventListener('click', () => switchTab('text'));
     if (dom.tabBtnImage) dom.tabBtnImage.addEventListener('click', () => switchTab('image'));
