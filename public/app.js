@@ -3522,6 +3522,32 @@
     });
   }
 
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+    } catch {
+      // The workbench can still copy the selection when the Clipboard API fails.
+    }
+
+    const previousFocus = document.activeElement;
+    const helper = document.createElement('textarea');
+    helper.value = text;
+    helper.readOnly = true;
+    helper.style.position = 'fixed';
+    helper.style.opacity = '0';
+    document.body.appendChild(helper);
+    try {
+      helper.select();
+      if (!document.execCommand('copy')) throw new Error('复制失败');
+    } finally {
+      helper.remove();
+      previousFocus?.focus({ preventScroll: true });
+    }
+  }
+
   async function handleCopyMarkdown() {
     const podcast = state.currentPodcast;
     if (!podcast || !Array.isArray(podcast.sentences) || !podcast.sentences.length) return;
@@ -3538,22 +3564,10 @@
     const markdown = lines.join('\n');
 
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(markdown);
-      } else {
-        const helper = document.createElement('textarea');
-        helper.value = markdown;
-        helper.setAttribute('readonly', '');
-        helper.style.position = 'fixed';
-        helper.style.opacity = '0';
-        document.body.appendChild(helper);
-        helper.select();
-        document.execCommand('copy');
-        helper.remove();
-      }
+      await copyText(markdown);
       showToast(`已复制 ${podcast.sentences.length} 句 Markdown 剧本`);
     } catch {
-      showToast('浏览器未授予剪贴板权限，请手动选择字幕复制');
+      showToast('复制剧本失败，请手动选择字幕复制');
     }
   }
 
@@ -3715,7 +3729,6 @@
   function showLlmProfile(baseURL) {
     const key = normalizeEndpointForBinding(baseURL);
     const profile = state.llmDrafts.get(key);
-    state.testedLlmModel = profile?.confirmedModel;
     dom.settingBaseUrl.value = baseURL;
     state.modalBaseURL = baseURL;
     dom.settingApiKey.value = profile?.apiKey || '';
@@ -3878,7 +3891,7 @@
             ...buildCredsPayload(llmSnap),
             ...buildVisionPayload(visionSnap),
           }
-        : { scope: 'llm', ...buildCredsPayload(llmSnap), ...lanModelConfirmation() };
+        : { scope: 'llm', ...buildCredsPayload(llmSnap) };
 
       const data = await apiJson('/api/llm/models', {
         method: 'POST',
@@ -4132,15 +4145,11 @@
   }
 
   function readLlmFormSnapshot() {
-    const snapshot = {
+    return {
       apiKey: dom.settingApiKey.value.trim(),
       baseURL: dom.settingBaseUrl.value.trim(),
       model: dom.settingModel.value.trim(),
     };
-    const listed = state.llmModelsCache.get(modelCacheKey('llm', snapshot.baseURL))?.find(item => item.id === snapshot.model);
-    const ref = listed?.modelRef || (state.testedLlmModel?.name === snapshot.model && state.testedLlmModel.ref);
-    if (ref) snapshot.confirmedModel = { name: snapshot.model, ref };
-    return snapshot;
   }
 
   function readTtsFormSnapshot() {
@@ -4194,10 +4203,9 @@
       const data = await apiJson('/api/llm/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...buildCredsPayload(snapshot), verifyChat: true, ...lanModelConfirmation() }),
+        body: JSON.stringify({ ...buildCredsPayload(snapshot), verifyChat: true }),
       });
       if (generation !== state.modelRequestGeneration || snapshot.model !== dom.settingModel.value.trim()) return;
-      if (data.modelRef && data.model === snapshot.model) state.testedLlmModel = { name: data.model, ref: data.modelRef };
       setTestStatus(dom.llmTestStatus, 'ok', `所选模型可用 · ${data.model} · ${data.latencyMs}ms`);
     } catch (err) {
       if (generation === state.modelRequestGeneration && snapshot.model === dom.settingModel.value.trim()) setTestStatus(dom.llmTestStatus, 'error', err.message || '模型连接测试失败');
@@ -4248,7 +4256,7 @@
     if (!status) {
       active = baseURL ? `配置待确认 · ${provider}` : '服务端配置待确认';
     } else if (status.modelValid === false) {
-      active = provider + (status.rangeUnconfirmed ? ' · 模型名称无效或需在设置中测试确认' : ' · 模型名称无效');
+      active = provider + ' · 模型名称无效';
     } else if (configured) {
       const source = !apiKey && baseURL ? '（服务端配置）' : '';
       const label = model || '服务端默认模型';
@@ -4270,8 +4278,16 @@
     return window.inkcastDesktop?.isDesktop || ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
   }
 
-  function lanModelConfirmation() {
-    return isLocalModelPage() ? {} : { confirmForSummary: true };
+  async function sealLanSummary(model, baseURL) {
+    const { publicKey } = await apiJson('/api/llm/summary-public-key');
+    const receiver = Uint8Array.from(atob(publicKey), char => char.charCodeAt(0));
+    const { box, randomBytes } = window.nacl;
+    const sender = box.keyPair();
+    const nonce = randomBytes(box.nonceLength);
+    const input = new TextEncoder().encode(JSON.stringify({ model, baseURL }));
+    const encrypted = box(input, nonce, receiver, sender.secretKey);
+    const base64 = bytes => btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
+    return { sender: base64(sender.publicKey), nonce: base64(nonce), box: base64(encrypted) };
   }
 
   async function refreshLlmServerStatus() {
@@ -4285,27 +4301,17 @@
     state.llmSummaryStatus = invalid ? { modelValid: false } : null;
     updateApiKeyStatus();
     if (invalid) return;
-    const query = localPage ? { baseURL, model } : (apiKey ? {} : { baseURL });
-    if (model && !localPage) {
-      query.modelRange = window.InkCastPublicModel.modelRange(model);
-      const confirmation = active.confirmedModel;
-      if (confirmation?.name === model && typeof confirmation.ref === 'string' && /^m1\.[a-zA-Z0-9_-]{39,251}$/.test(confirmation.ref)) {
-        query.modelRef = confirmation.ref;
-      }
-    }
     try {
-      const route = query.modelRange ? '/api/llm/config-status/lan' : '/api/llm/config-status';
+      const route = localPage ? '/api/llm/config-status' : '/api/llm/config-status/lan';
+      const query = localPage ? { baseURL, model } : await sealLanSummary(model || '', apiKey ? '' : baseURL || '');
+      if (state.llm !== active) return;
       const status = await apiJson(route, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(query),
       });
       if (state.llm === active && typeof status?.serverConfigured === 'boolean' && typeof status.modelValid === 'boolean') {
-        state.llmSummaryStatus = {
-          serverConfigured: status.serverConfigured,
-          modelValid: status.modelValid,
-          rangeUnconfirmed: Boolean(query.modelRange && !status.modelValid),
-        };
+        state.llmSummaryStatus = status;
         updateApiKeyStatus();
       }
     } catch {
@@ -4479,7 +4485,7 @@
     const changed = llm.baseURL !== state.llm.baseURL || [...profiles].some(([key, profile]) => {
       const previous = state.llmProfiles.get(key);
       return !previous || profile.apiKey !== previous.apiKey || profile.model !== previous.model ||
-        profile.baseURL !== previous.baseURL || profile.confirmedModel?.ref !== previous.confirmedModel?.ref;
+        profile.baseURL !== previous.baseURL;
     });
     if (changed || state.llmMigrationPending) {
       if (state.llmReadFailed) {
@@ -5511,12 +5517,7 @@
     const url = state.lanCompanion.url;
     if (!url) return;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(url);
-      } else if (dom.lanCompanionUrlInput) {
-        dom.lanCompanionUrlInput.select();
-        document.execCommand('copy');
-      }
+      await copyText(url);
       showToast('已复制手机随身听链接');
     } catch {
       if (dom.lanCompanionUrlInput) {

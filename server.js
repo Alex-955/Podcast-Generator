@@ -6,6 +6,7 @@ if (process.env.ALLOW_INSECURE_TLS === '1') {
 
 const express = require('express');
 const cors = require('cors');
+const nacl = require('tweetnacl');
 const path = require('node:path');
 const http = require('node:http');
 const { createHash, timingSafeEqual } = require('node:crypto');
@@ -19,8 +20,7 @@ const { acquireInstanceLock, withDataDirLock } = require('./src/services/instanc
 const { createCollectionStore } = require('./src/services/collectionStore');
 const { createLanCompanion } = require('./src/services/lanCompanion');
 const { suggestCollection } = require('./src/services/collectionSuggester');
-const { DEFAULT_MODEL, createModelReferences, getCredentials, isPublicModel, llmSecrets, normalizeBaseURL } = require('./src/services/llmCredentials');
-const { modelRange } = require('./src/services/publicModel');
+const { DEFAULT_MODEL, getCredentials, isPublicModel, llmSecrets, normalizeBaseURL } = require('./src/services/llmCredentials');
 const { createTaskManager, createPodcastCatalog } = require('./src/services/taskManager');
 const { checkId, InputError, ttsSecrets } = require('./src/services/validation');
 const { createUpdateChecker, offlineResult } = require('./src/services/updateChecker');
@@ -222,46 +222,43 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
   app.post('/api/lan-companion/rotate', authorizePodcastWrite, companionControl(() => lanCompanion.rotate()));
   app.post('/api/lan-companion/select-host', authorizePodcastWrite, companionControl(({ host }) => lanCompanion.selectHost(host)));
 
-  // Only model names already returned by an explicit list or connection test get a reference.
-  const modelReferences = createModelReferences(dataDir);
-  function rangeMayContainSecret(range, sensitive) {
-    return sensitive.some(value => {
-      const secret = typeof value === 'string' && value.trim();
-      // A model that passed the public grammar cannot contain these strings.
-      if (!secret || secret.length > range.maxLength || /[^\w.\-:/]|\/\//.test(secret)) return false;
-      const bits = modelRange(secret);
-      return (range.letters & bits.letters) === bits.letters && (range.pairs & bits.pairs) === bits.pairs;
-    });
-  }
+  // A LAN page can use NaCl box with getRandomValues even on plain HTTP.
+  // The receiver key is per server instance and is never written to disk.
+  let summaryKeys;
+  app.get('/api/llm/summary-public-key', (req, res) => {
+    summaryKeys ??= nacl.box.keyPair();
+    const publicKey = Buffer.from(summaryKeys.publicKey).toString('base64');
+    res.set('Cache-Control', 'no-store').json({ success: true, data: { publicKey } });
+  });
 
-  function lanModelValid(range, ref, sensitive) {
-    if (!range || !Number.isInteger(range.maxLength) || range.maxLength < 16 || range.maxLength > 160 ||
-        range.maxLength % 16 || ![range.letters, range.pairs].every(n => Number.isInteger(n) && n >= 0 && n <= 0xffff)) {
-      return false;
-    }
-    if (!rangeMayContainSecret(range, sensitive)) return true;
-    const confirmed = modelReferences.read(ref);
-    if (!isPublicModel(confirmed, sensitive)) return false;
-    const known = modelRange(confirmed);
-    return range.maxLength === known.maxLength && range.letters === known.letters && range.pairs === known.pairs;
-  }
-
-  function confirmForSummary(name, sensitive) {
-    if (isPublicModel(name, sensitive) && rangeMayContainSecret(modelRange(name), sensitive)) {
-      return modelReferences.issue(name);
+  function openLanSummary({ sender, nonce, box }) {
+    // Bound public-key decryption work. The message contains a model ID and (optionally) its endpoint.
+    if (!summaryKeys || typeof sender !== 'string' || sender.length !== 44 ||
+        typeof nonce !== 'string' || nonce.length !== 32 || typeof box !== 'string' || box.length > 16384) return;
+    try {
+      const plaintext = nacl.box.open(Buffer.from(box, 'base64'), Buffer.from(nonce, 'base64'),
+        Buffer.from(sender, 'base64'), summaryKeys.secretKey);
+      if (!plaintext) return;
+      const input = JSON.parse(Buffer.from(plaintext).toString('utf8'));
+      if (typeof input.model !== 'string' || typeof input.baseURL !== 'string') return;
+      return { model: input.model, baseURL: input.baseURL };
+    } catch {
+      return;
     }
   }
 
-  const modelStatus = rangeCheck => (req, res) => {
+  const modelStatus = lan => (req, res) => {
     res.set('Cache-Control', 'no-store');
-    const payload = req.body || {};
-    const { baseURL, model = '' } = payload;
+    const body = req.body || {};
     const localPage = desktopSessionToken || (isLoopbackRequest(req) && isLocalPage(req));
     const origin = req.get('origin');
-    const crossOrigin = req.get('sec-fetch-site') === 'cross-site' || (origin && origin !== req.protocol + '://' + req.get('host'));
-    if ((model !== '' && (!localPage || rangeCheck)) || (rangeCheck && crossOrigin)) {
-      return res.status(403).json({ success: false, error: '请通过本机拾声集页面确认模型名称' });
+    const sameOrigin = origin === req.protocol + '://' + req.get('host') && req.get('sec-fetch-site') !== 'cross-site';
+    if ((body.model !== undefined && body.model !== '' && (!localPage || lan)) || (lan && !sameOrigin)) {
+      return res.status(403).json({ success: false, error: '请通过同一拾声集页面确认模型名称' });
     }
+    const payload = lan ? openLanSummary(body) : body;
+    if (!payload) return res.json({ success: true, data: { serverConfigured: false, modelValid: false } });
+    const { baseURL, model = '' } = payload;
     let serverConfigured = false;
     try {
       const credentials = getCredentials({ baseURL });
@@ -271,26 +268,14 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     }
     const serverCredentials = getCredentials({});
     const effectiveModel = model === '' ? serverCredentials.model || DEFAULT_MODEL : model;
-    const sensitive = llmSecrets(localPage ? payload : {}, serverCredentials);
-    const modelValid = rangeCheck ? lanModelValid(payload.modelRange, payload.modelRef, sensitive)
-      : isPublicModel(effectiveModel, sensitive);
+    const sensitive = llmSecrets(localPage || lan ? payload : {}, serverCredentials);
+    const modelValid = isPublicModel(effectiveModel, sensitive);
     res.json({ success: true, data: { serverConfigured, modelValid } });
   };
   app.post('/api/llm/config-status', modelStatus(false));
   app.post('/api/llm/config-status/lan', modelStatus(true));
-  app.post('/api/llm/test', cancelOnDisconnect(async (payload, opts) => {
-    const data = await testLlmConnection(payload, opts);
-    if (payload.confirmForSummary === true) data.modelRef = confirmForSummary(data.model, llmSecrets({}, getCredentials({})));
-    return data;
-  }));
-  app.post('/api/llm/models', cancelOnDisconnect(async (payload, opts) => {
-    const data = await fetchLlmModels(payload, opts);
-    if (payload.confirmForSummary === true) {
-      const sensitive = llmSecrets({}, getCredentials({}));
-      for (const model of data.models) model.modelRef = confirmForSummary(model.id, sensitive);
-    }
-    return data;
-  }));
+  app.post('/api/llm/test', cancelOnDisconnect(testLlmConnection));
+  app.post('/api/llm/models', cancelOnDisconnect(fetchLlmModels));
   app.post('/api/polish-text', cancelOnDisconnect(polishArticleText));
   app.post('/api/recommend-style', cancelOnDisconnect(recommendPodcastStyle));
   app.post('/api/tts/test', cancelOnDisconnect(testTtsConnection));
@@ -355,6 +340,7 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     manager.reconcilePodcast?.(match[1]);
     next();
   }, express.static(podcastsDir, { fallthrough: false }));
+  app.get('/model-box.js', (req, res) => res.sendFile(require.resolve('tweetnacl/nacl-fast.min.js')));
   app.get('/publicModel.js', (req, res) => res.sendFile(require.resolve('./src/services/publicModel')));
   app.use((req, res, next) => {
     const file = req.path === '/' ? '/index.html' : req.path;

@@ -39,17 +39,5 @@
       redactProviderDetail(id, sensitive) === id;
   }
 
-  // Discard spelling and order. Each bit covers several ASCII characters or pairs;
-  // a missing bit proves that the corresponding secret cannot occur in the name.
-  function modelRange(text) {
-    let letters = 0, pairs = 0;
-    for (let i = 0; i < text.length; i++) {
-      const code = text.charCodeAt(i);
-      letters |= 1 << (code % 16);
-      if (i) pairs |= 1 << ((text.charCodeAt(i - 1) * 7 + code) % 16);
-    }
-    return { maxLength: Math.ceil(text.length / 16) * 16, letters, pairs };
-  }
-
-  return { isPublicModel, modelRange, redactProviderDetail, redactSecrets };
+  return { isPublicModel, redactProviderDetail, redactSecrets };
 });

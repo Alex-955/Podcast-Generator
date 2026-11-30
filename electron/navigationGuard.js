@@ -31,9 +31,21 @@ function guardNavigation(contents, origin, openExternal) {
   contents.on('will-attach-webview', event => event.preventDefault());
 }
 
+function guardPermissions(session, getContents) {
+  function allow(contents, permission, url, details) {
+    return permission === 'clipboard-sanitized-write' && contents != null && contents === getContents() &&
+      details?.isMainFrame === true && classify(url) === 'local';
+  }
+
+  session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
+    allow(contents, permission, requestingOrigin, details));
+  session.setPermissionRequestHandler((contents, permission, respond, details) =>
+    respond(allow(contents, permission, details?.requestingUrl, details)));
+}
+
 function allowDownload(urls, origin) {
   return urls.length > 0 && urls.every(url => classify(url, origin) === 'local') &&
     /^\/podcasts\/[\w-]+\/[^/]+\.mp3$/i.test(new URL(urls.at(-1)).pathname);
 }
 
-module.exports = { DESKTOP_ORIGIN, classify, guardNavigation, allowDownload };
+module.exports = { DESKTOP_ORIGIN, classify, guardNavigation, guardPermissions, allowDownload };

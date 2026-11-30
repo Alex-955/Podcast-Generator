@@ -270,3 +270,63 @@ test('浏览器版新建合集可用短主题推荐、手动采用和保存，�
   await previous;
   assert.equal(page.id('btnUseNewName').classList.contains('hidden'), true);
 });
+
+test('复制剧本和手机链接在剪贴板写入失败时降级，并检查复制结果', async () => {
+  const url = 'http://192.0.2.1/mobile?t=fixture';
+  const podcast = { id: 'episode', podcastTitle: '测试节目', sentences: [
+    { speaker: 'Host', startTime: 0, text: '第一句' }, { speaker: 'Guest', startTime: 2, text: '第二句' },
+  ] };
+  const markdown = '# 测试节目\n\n**阿泽**（00:00）：第一句\n**小晓**（00:02）：第二句';
+  const navigator = { clipboard: {} };
+  const page = browserFixture('index', { navigator, fetchData(path) {
+    if (path === '/api/podcasts') return { items: [podcast] };
+    if (path === '/api/podcasts/episode') return podcast;
+    if (path === '/api/lan-companion/status') return { running: true, url };
+    return { items: [] };
+  } });
+  await page.start();
+
+  assert.deepEqual(page.id('toastStack').children, []);
+  let selected, removed = 0;
+  const doc = page.document;
+  const create = doc.createElement;
+  doc.createElement = tag => {
+    const el = create(tag);
+    if (tag === 'textarea') {
+      el.select = () => { selected = el.value; };
+      el.remove = () => { removed++; };
+    }
+    return el;
+  };
+  const copied = [];
+  doc.execCommand = command => {
+    assert.equal(command, 'copy');
+    copied.push(selected);
+    return true;
+  };
+  const copy = async id => {
+    await page.id(id).fire('click');
+    return page.id('toastStack').children.at(-1).textContent;
+  };
+  navigator.clipboard.writeText = async () => { throw new Error('write rejected'); };
+  assert.equal(await copy('btnCopyMarkdown'), '已复制 2 句 Markdown 剧本');
+  assert.deepEqual(copied, [markdown]);
+  navigator.clipboard.writeText = () => { throw new Error('write threw'); };
+  assert.equal(await copy('btnCopyLanCompanionUrl'), '已复制手机随身听链接');
+  assert.deepEqual(copied, [markdown, url]);
+  assert.equal(removed, 2);
+
+  doc.execCommand = () => false;
+  assert.match(await copy('btnCopyMarkdown'), /复制剧本失败/);
+  assert.equal(removed, 3);
+  let linkSelected = false;
+  page.id('lanCompanionUrlInput').select = () => { linkSelected = true; };
+  doc.execCommand = () => { throw new Error('copy failed'); };
+  assert.match(await copy('btnCopyLanCompanionUrl'), /复制上方链接/);
+  assert.equal(linkSelected, true);
+  assert.equal(removed, 4);
+  navigator.clipboard.writeText = async text => { copied.push(text); };
+  assert.equal(await copy('btnCopyMarkdown'), '已复制 2 句 Markdown 剧本');
+  assert.deepEqual(copied, [markdown, url, markdown]);
+  assert.equal(removed, 4);
+});
