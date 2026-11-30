@@ -45,7 +45,7 @@ function browserFixture(page, { storage = new Map(), desktop, fetchData, search 
     createTextNode: () => element(), createDocumentFragment: () => element(), documentElement: element(), body: element() };
   const window = { ...element(), location: { search, hostname }, history: { replaceState() {} }, setTimeout() {}, clearTimeout() {},
     scrollTo() {}, requestAnimationFrame() {}, innerWidth: 1024, innerHeight: 768,
-    InputSource: require('../../public/inputSource'), inkcastDesktop: desktop };
+    InkCastPublicModel: require('../../src/services/publicModel'), InputSource: require('../../public/inputSource'), inkcastDesktop: desktop };
   const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value),
     removeItem: key => storage.delete(key) };
   async function fetch(url, opts) {

@@ -3715,6 +3715,7 @@
   function showLlmProfile(baseURL) {
     const key = normalizeEndpointForBinding(baseURL);
     const profile = state.llmDrafts.get(key);
+    state.testedLlmModel = profile?.confirmedModel;
     dom.settingBaseUrl.value = baseURL;
     state.modalBaseURL = baseURL;
     dom.settingApiKey.value = profile?.apiKey || '';
@@ -3877,7 +3878,7 @@
             ...buildCredsPayload(llmSnap),
             ...buildVisionPayload(visionSnap),
           }
-        : { scope: 'llm', ...buildCredsPayload(llmSnap) };
+        : { scope: 'llm', ...buildCredsPayload(llmSnap), ...lanModelConfirmation() };
 
       const data = await apiJson('/api/llm/models', {
         method: 'POST',
@@ -4131,11 +4132,15 @@
   }
 
   function readLlmFormSnapshot() {
-    return {
+    const snapshot = {
       apiKey: dom.settingApiKey.value.trim(),
       baseURL: dom.settingBaseUrl.value.trim(),
       model: dom.settingModel.value.trim(),
     };
+    const listed = state.llmModelsCache.get(modelCacheKey('llm', snapshot.baseURL))?.find(item => item.id === snapshot.model);
+    const ref = listed?.modelRef || (state.testedLlmModel?.name === snapshot.model && state.testedLlmModel.ref);
+    if (ref) snapshot.confirmedModel = { name: snapshot.model, ref };
+    return snapshot;
   }
 
   function readTtsFormSnapshot() {
@@ -4189,9 +4194,10 @@
       const data = await apiJson('/api/llm/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...buildCredsPayload(snapshot), verifyChat: true }),
+        body: JSON.stringify({ ...buildCredsPayload(snapshot), verifyChat: true, ...lanModelConfirmation() }),
       });
       if (generation !== state.modelRequestGeneration || snapshot.model !== dom.settingModel.value.trim()) return;
+      if (data.modelRef && data.model === snapshot.model) state.testedLlmModel = { name: data.model, ref: data.modelRef };
       setTestStatus(dom.llmTestStatus, 'ok', `所选模型可用 · ${data.model} · ${data.latencyMs}ms`);
     } catch (err) {
       if (generation === state.modelRequestGeneration && snapshot.model === dom.settingModel.value.trim()) setTestStatus(dom.llmTestStatus, 'error', err.message || '模型连接测试失败');
@@ -4242,10 +4248,10 @@
     if (!status) {
       active = baseURL ? `配置待确认 · ${provider}` : '服务端配置待确认';
     } else if (status.modelValid === false) {
-      active = provider + ' · 模型名称无效';
+      active = provider + (status.rangeUnconfirmed ? ' · 模型名称无效或需在设置中测试确认' : ' · 模型名称无效');
     } else if (configured) {
       const source = !apiKey && baseURL ? '（服务端配置）' : '';
-      const label = status.modelValid ? (model || '服务端默认模型') : '请在本机确认模型名';
+      const label = model || '服务端默认模型';
       active = provider + source + ' · ' + label;
     } else {
       active = baseURL ? `尚未配置 · ${provider}` : '尚未配置';
@@ -4260,19 +4266,36 @@
     updateConfirmTtsBadge();
   }
 
+  function isLocalModelPage() {
+    return window.inkcastDesktop?.isDesktop || ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+  }
+
+  function lanModelConfirmation() {
+    return isLocalModelPage() ? {} : { confirmForSummary: true };
+  }
+
   async function refreshLlmServerStatus() {
     const active = state.llm;
     const { apiKey, baseURL, model } = buildCredsPayload(active);
     // A credential saved in another local profile must never be sent as a model name.
-    const containsClientSecret = model && collectKnownClientSecrets().some(secret => model.includes(secret));
-    state.llmSummaryStatus = containsClientSecret ? { modelValid: false } : null;
+    const localPage = isLocalModelPage();
+    const clientSecrets = collectKnownClientSecrets();
+    const invalid = model && (localPage ? clientSecrets.some(secret => model.includes(secret))
+      : !window.InkCastPublicModel.isPublicModel(model, clientSecrets));
+    state.llmSummaryStatus = invalid ? { modelValid: false } : null;
     updateApiKeyStatus();
-    if (containsClientSecret) return;
-    const localPage = window.inkcastDesktop?.isDesktop || ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
-    // Restoring settings in a LAN browser must not send a potential credential over Wi-Fi.
+    if (invalid) return;
     const query = localPage ? { baseURL, model } : (apiKey ? {} : { baseURL });
+    if (model && !localPage) {
+      query.modelRange = window.InkCastPublicModel.modelRange(model);
+      const confirmation = active.confirmedModel;
+      if (confirmation?.name === model && typeof confirmation.ref === 'string' && /^m1\.[a-zA-Z0-9_-]{39,251}$/.test(confirmation.ref)) {
+        query.modelRef = confirmation.ref;
+      }
+    }
     try {
-      const status = await apiJson('/api/llm/config-status', {
+      const route = query.modelRange ? '/api/llm/config-status/lan' : '/api/llm/config-status';
+      const status = await apiJson(route, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(query),
@@ -4280,7 +4303,8 @@
       if (state.llm === active && typeof status?.serverConfigured === 'boolean' && typeof status.modelValid === 'boolean') {
         state.llmSummaryStatus = {
           serverConfigured: status.serverConfigured,
-          modelValid: model && !localPage ? null : status.modelValid,
+          modelValid: status.modelValid,
+          rangeUnconfirmed: Boolean(query.modelRange && !status.modelValid),
         };
         updateApiKeyStatus();
       }
@@ -4454,7 +4478,8 @@
     numberCustomLlmProfiles(profiles);
     const changed = llm.baseURL !== state.llm.baseURL || [...profiles].some(([key, profile]) => {
       const previous = state.llmProfiles.get(key);
-      return !previous || profile.apiKey !== previous.apiKey || profile.model !== previous.model || profile.baseURL !== previous.baseURL;
+      return !previous || profile.apiKey !== previous.apiKey || profile.model !== previous.model ||
+        profile.baseURL !== previous.baseURL || profile.confirmedModel?.ref !== previous.confirmedModel?.ref;
     });
     if (changed || state.llmMigrationPending) {
       if (state.llmReadFailed) {

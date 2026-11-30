@@ -17,7 +17,7 @@ const SOURCE_FILES = Object.freeze([
   'src/services/edgeTtsAdapter.js', 'src/services/extractor.js', 'src/services/httpTts.js',
   'src/services/imageExtractor.js', 'src/services/instanceLock.js', 'src/services/llmCredentials.js',
   'src/services/llmModels.js', 'src/services/minimaxTtsProvider.js', 'src/services/mp3Utils.js',
-  'src/services/podcastPublication.js', 'src/services/providerHttp.js', 'src/services/scriptEngine.js',
+  'src/services/podcastPublication.js', 'src/services/providerHttp.js', 'src/services/publicModel.js', 'src/services/scriptEngine.js',
   'src/services/speechNormalize.js', 'src/services/styleRecommender.js', 'src/services/taskManager.js',
   'src/services/textPolisher.js', 'src/services/ttsCache.js', 'src/services/ttsCredentials.js',
   'src/services/ttsProvider.js', 'src/services/ttsService.js', 'src/services/updateChecker.js', 'src/services/validation.js',

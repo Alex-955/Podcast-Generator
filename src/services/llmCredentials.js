@@ -1,9 +1,13 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { createCipheriv, createDecipheriv, randomBytes } = require('node:crypto');
+const { atomicWrite } = require('./atomicWrite');
 const { InputError, filterSensitivePath, ttsSecrets } = require('./validation');
-const { checkEndpoint, redactProviderDetail } = require('./providerHttp');
+const { checkEndpoint } = require('./providerHttp');
+const { isPublicModel } = require('./publicModel');
 
 const DEFAULT_MODEL = 'deepseek-flash';
 const DEFAULT_BASE_URL = 'https://api.deepseek.com';
-const MODEL_ID = /^[\w.:-]+(?:\/[\w.:-]+)*$/;
 const VERSIONED_BASE_PATH = /\/v\d+(?:alpha|beta)?(?:\/openai)?$/i;
 
 function setting(value) {
@@ -37,10 +41,48 @@ function checkCallerKeyEndpoint(payload) {
   }
 }
 
-function isPublicModel(id, sensitive) {
-  return typeof id === 'string' && id.length <= 160 && !/\s/.test(id) && MODEL_ID.test(id) &&
-    !/^[a-z]:/i.test(id) && !id.split('/').some(segment => segment === '.' || segment === '..') &&
-    redactProviderDetail(id, sensitive) === id;
+// The browser keeps only the approved name and its opaque reference. The data
+// directory lock serializes first issuance; the same installation can reopen it.
+function createModelReferences(dataDir) {
+  const file = path.join(dataDir, '.lan-model-summary-key');
+  let key;
+  function loadKey(create) {
+    if (key) return key;
+    try {
+      const bytes = fs.readFileSync(file);
+      if (bytes.length === 32) key = bytes;
+    } catch (error) {
+      if (error.code !== 'ENOENT' || !create) return;
+      const bytes = randomBytes(32);
+      // A read-only data directory must not turn a successful provider test into an error.
+      try { atomicWrite(file, bytes, 0o600); } catch { return; }
+      key = bytes;
+    }
+    return key;
+  }
+  return {
+    issue(name) {
+      const secret = loadKey(true);
+      if (!secret) return;
+      const nonce = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', secret, nonce);
+      const encrypted = Buffer.concat([cipher.update(name, 'utf8'), cipher.final()]);
+      return 'm1.' + Buffer.concat([nonce, cipher.getAuthTag(), encrypted]).toString('base64url');
+    },
+    read(ref) {
+      if (typeof ref !== 'string' || !/^m1\.[a-zA-Z0-9_-]{39,251}$/.test(ref)) return;
+      const secret = loadKey(false);
+      if (!secret) return;
+      const bytes = Buffer.from(ref.slice(3), 'base64url');
+      try {
+        const decipher = createDecipheriv('aes-256-gcm', secret, bytes.subarray(0, 12));
+        decipher.setAuthTag(bytes.subarray(12, 28));
+        return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8');
+      } catch {
+        return;
+      }
+    },
+  };
 }
 
 function checkPublicModel(model, sensitive) {
@@ -88,6 +130,6 @@ function getCredentials(payload) {
 }
 
 module.exports = {
-  DEFAULT_MODEL, checkCallerKeyEndpoint, checkModelInputs, checkPublicModel, getCredentials, isPublicModel,
+  DEFAULT_MODEL, createModelReferences, checkCallerKeyEndpoint, checkModelInputs, checkPublicModel, getCredentials, isPublicModel,
   llmSecrets, normalizeBaseURL, setting, validateLlmSettings,
 };
