@@ -1,13 +1,13 @@
 {
-  "version": "1.1.0",
-  "releaseDate": "2026-11-28",
+  "version": "1.1.1",
+  "releaseDate": "2026-12-03",
   "notes": [
-    "新增合集管理与 AI 建议分类，播客库整理更有序",
-    "新增手机同 Wi-Fi 随身听，桌面端生成二维码扫码即听",
-    "新增轻量联网更新提醒，新版本发布一键直达下载",
-    "升级双印章欢迎舞台与路径/凭据安全加固"
+    "多厂商模型配置按厂商分槽保存，顶栏与设置摘要完整显示当前生效模型名",
+    "合集新建与归类 AI 推荐加固，列表整理更稳定",
+    "优化安卓系统扫一扫兼容与手机端节目原地直接播放",
+    "修复桌面端「复制剧本」与「复制随身听链接」操作"
   ],
   "downloadPageUrl": "https://podcast.ai955.xyz/#onboarding",
-  "releaseUrl": "https://github.com/Alex-955/Podcast-Generator/releases/tag/v1.1.0",
+  "releaseUrl": "https://github.com/Alex-955/Podcast-Generator/releases/tag/v1.1.1",
   "guideUrl": "https://podcast.ai955.xyz/guide.html"
 }

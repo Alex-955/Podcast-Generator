@@ -2,17 +2,17 @@
 
 把网页长文、微信公众号文章，或者手机里截下的长图笔记，一键变成**主持人阿泽 × 嘉宾小晓**像朋友聊天一样的双人对话播客——带完整纯人声 MP3、同步高亮字幕，还有温暖克制的播音质感。
 
-## 下载 v1.1.0 桌面正式版
+## 下载 v1.1.1 桌面正式版
 
 桌面安装包自带运行环境，双击即可使用，无需安装 Node.js。按电脑型号下载对应文件。
 
 | 系统 | 安装包 |
 | --- | --- |
-| macOS · Apple Silicon（M 系列） | [InkCast-v1.1.0-mac-arm64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.0/InkCast-v1.1.0-mac-arm64.dmg) |
-| macOS · Intel | [InkCast-v1.1.0-mac-x64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.0/InkCast-v1.1.0-mac-x64.dmg) |
-| Windows · x64 | [InkCast-v1.1.0-win-x64-setup.exe](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.0/InkCast-v1.1.0-win-x64-setup.exe) |
-| 跨平台便携版 · ZIP（需 Node.js 22+） | [InkCast-v1.1.0-portable.zip](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.0/InkCast-v1.1.0-portable.zip) |
-| 跨平台便携版 · tar.gz（需 Node.js 22+） | [InkCast-v1.1.0-portable.tar.gz](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.0/InkCast-v1.1.0-portable.tar.gz) |
+| macOS · Apple Silicon（M 系列） | [InkCast-v1.1.1-mac-arm64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-mac-arm64.dmg) |
+| macOS · Intel | [InkCast-v1.1.1-mac-x64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-mac-x64.dmg) |
+| Windows · x64 | [InkCast-v1.1.1-win-x64-setup.exe](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-win-x64-setup.exe) |
+| 跨平台便携版 · ZIP（需 Node.js 22+） | [InkCast-v1.1.1-portable.zip](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-portable.zip) |
+| 跨平台便携版 · tar.gz（需 Node.js 22+） | [InkCast-v1.1.1-portable.tar.gz](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-portable.tar.gz) |
 
 <a id="first-launch"></a>
 
