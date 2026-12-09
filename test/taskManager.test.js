@@ -98,6 +98,42 @@ for (const style of ['dialogue', 'debate']) test(style + ' 创建与续跑同步
   }
 });
 
+test('重新打开与微调沿用生成时的主讲，成品时长与逐句字幕一致', async t => {
+  const audio = makeMp3(4);
+  const provider = {
+    id: 'offline', model: 'offline',
+    synthesizeToFile({ outputPath }) {
+      fs.writeFileSync(outputPath, audio);
+      return { bytes: audio.length, duration: 0.096 };
+    },
+  };
+  const lines = [
+    { speaker: '小晓', text: '原文用什么办法核对结果？' },
+    { speaker: '阿泽', text: '他们又做了一次测量。' },
+    { speaker: '小晓', text: '换个角度，样本大小也会影响误差。' },
+  ];
+  const scriptGenerator = t.mock.fn(() => ({ ...script, leadSpeaker: '小晓', dialogue: lines }));
+  const { manager, config } = setup(t, { ttsProvider: provider, scriptGenerator });
+  const { id } = manager.createTask({ ...payload, tts: { provider: provider.id } });
+  const untilFinished = (service, taskId) => waitFor(() => service.getTask(taskId),
+    task => ['completed', 'failed'].includes(task.status));
+  const first = await untilFinished(manager, id);
+  assert.equal(first.status, 'completed', first.error?.message);
+  const reopened = createTaskManager(config);
+  assert.equal(reopened.getPodcast(id).leadSpeaker, '小晓');
+  const edit = reopened.resynthesizePodcast(id, { baseVersion: null, dialogue: lines });
+  const edited = await untilFinished(reopened, edit.id);
+  assert.equal(edited.status, 'completed', edited.error?.message);
+  assert.equal(edited.podcast.leadSpeaker, '小晓');
+  assert.equal(scriptGenerator.mock.callCount(), 1);
+  for (const taskId of [id, edit.id]) {
+    const record = JSON.parse(fs.readFileSync(path.join(config.tasksDir, taskId + '.json')));
+    assert.equal(record.script.leadSpeaker, '小晓');
+  }
+  const merged = fs.readFileSync(path.join(config.podcastsDir, id, 'full_podcast.mp3'));
+  assert.ok(Math.abs(getMp3DurationSeconds(merged) - edited.podcast.sentences.at(-1).endTime) < 1e-9);
+});
+
 test('来源类型同步校验，留在任务和成品顶层，历史列表返回公开 TTS 摘要', async t => {
   const text = '这段发生在 1972 年。';
   const spoken = [];
