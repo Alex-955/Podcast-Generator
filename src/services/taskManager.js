@@ -205,8 +205,9 @@ function metadataSecrets(record, baseSecrets) {
   ].filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean))];
 }
 
-function sanitizeScript({ podcastTitle, summary, dialogue }, sensitive) {
+function sanitizeScript({ podcastTitle, summary, dialogue, leadSpeaker }, sensitive) {
   return {
+    leadSpeaker: publicIdentifier(leadSpeaker, /^(阿泽|小晓)$/u, sensitive),
     podcastTitle: redactScriptField(podcastTitle, sensitive),
     summary: redactScriptField(summary, sensitive),
     dialogue: dialogue.map(({ speaker, text, emotion, rate, pitch }) => {
@@ -277,6 +278,7 @@ function createPodcastCatalog({ podcastsDir, collectionStore, adminToken, extraS
       highlightCount: collectionStore?.getPodcastHighlightCount(id) ?? 0,
       id, podcastTitle: redactScriptField(podcastTitle, metaSensitive), summary: redactScriptField(summary, metaSensitive),
       podcastStyle, sourceType, sourceTruncated: Boolean(meta.sourceTruncated),
+      leadSpeaker: publicIdentifier(meta.leadSpeaker, /^(阿泽|小晓)$/u, metaSensitive),
       createAt: publicDate(meta.createAt, metaSensitive), totalDuration: finiteNumber(meta.totalDuration),
       sentenceGap: finiteNumber(meta.sentenceGap), measurement: publicIdentifier(meta.measurement, /^[a-zA-Z0-9_-]{1,60}$/, metaSensitive),
       ...publicTtsSummary(meta, metaSensitive),
@@ -693,7 +695,7 @@ function createTaskManager({
       enter('merge');
       const tempAudio = path.join(workDir, `.tmp-${randomUUID()}.mp3`);
       try {
-        await audioMerger(result.dialogue.map(sentence => sentence.filePath), tempAudio);
+        await audioMerger(result.dialogue.map(sentence => sentence.filePath), tempAudio, result.mergeOptions);
         signal.throwIfAborted();
         const audioStat = fs.lstatSync(tempAudio);
         if (!audioStat.isFile() || !audioStat.size) throw new Error('拼接音频文件无效');
@@ -703,6 +705,7 @@ function createTaskManager({
       }
       const meta = {
         ...speech.settings, id: podcastId, podcastTitle: task.script.podcastTitle, summary: task.script.summary,
+        leadSpeaker: task.script.leadSpeaker,
         podcastStyle: task.podcastStyle, sourceType: task.sourceType, sourceTruncated: task.input.sourceTruncated,
         createAt: previous ? publicDate(previous.createAt, metadataSecrets(previous, scriptSecrets)) : now(),
         ...(previous && { updatedAt: now(), publicationTaskId: task.id, audioVersion: randomUUID().replaceAll('-', '') }),

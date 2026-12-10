@@ -5,8 +5,8 @@ const {
   extractMp3Body, parseFrameHeader, xingOffset,
   analyzeMp3,
   compatibleFrameFormat,
-  buildSilenceFrames,
-  computeGap,
+  buildSilenceFrameCount,
+  planSentenceGaps,
   SENTENCE_GAP_SECONDS,
 } = require('./mp3Utils');
 
@@ -35,11 +35,9 @@ function buildSeekTable(format, frames, audioBytes, frameLengths) {
   return tag;
 }
 
-function* mergedFrameLengths(segments, gapFrames, silenceFrameLength) {
-  for (const [index, segment] of segments.entries()) {
-    if (index > 0) {
-      for (let i = 0; i < gapFrames; i++) yield silenceFrameLength;
-    }
+function* mergedFrameLengths(segments) {
+  for (const segment of segments) {
+    for (let i = 0; i < segment.gapFrames; i++) yield segment.silence.length / segment.gapFrames;
     yield* segment.frameLengths;
   }
 }
@@ -74,63 +72,60 @@ function copySegment(segment, output, buffer) {
   }
 }
 
-/**
- * 纯 Node.js 合并多个 MP3 音频切片为完整 MP3。
- * 过滤 ID3 头尾标签后将 MPEG Audio Frame 直接连接，句间插入与源音频格式
- * 一致的真实静音帧。
- *
- * B0-5 契约（不再静默跳过）：
- * - 缺失片段、无效 MP3、编码格式不一致（版本/帧采样数/采样率）一律抛错；
- * - 句间 gap 经 computeGap 按帧量化，与 ttsService.buildSentenceTimeline
- *   使用同一口径，保证字幕时间轴与合并产物精确一致。
- */
-function concatenateAudioFiles(filePaths, outputFilePath, { gapSeconds = SENTENCE_GAP_SECONDS } = {}) {
+function inspectSegment(raw, name) {
+  const frameLengths = [];
+  const { ok, format, variableBitrate } = analyzeMp3(raw, { onFrame: length => frameLengths.push(length) });
+  if (!ok) throw new Error(`音频片段不是有效 MP3，拒绝拼接：${name}`);
+  const body = extractMp3Body(raw).subarray(format.frameOffset);
+  return { format, variableBitrate, frameLengths, frameOffset: body.byteOffset - raw.byteOffset, bodyLength: body.length };
+}
+
+function readSegment(filePath) {
+  if (!fs.existsSync(filePath)) throw new Error(`音频片段缺失，拒绝拼接：${path.basename(filePath)}`);
+  const input = fs.openSync(filePath, 'r');
+  try {
+    const stat = fs.fstatSync(input, { bigint: true });
+    return { filePath, stat, ...inspectSegment(fs.readFileSync(input), path.basename(filePath)) };
+  } finally {
+    fs.closeSync(input);
+  }
+}
+
+/** Strip per-file tags and interleave speech with the same frame-quantized pauses used for captions. */
+function concatenateAudioFiles(filePaths, outputFilePath, { gapSeconds = SENTENCE_GAP_SECONDS, pauses, introAudio } = {}) {
   if (!Array.isArray(filePaths) || filePaths.length === 0) {
     throw new Error('没有可拼接的音频片段');
   }
-
-  const segments = [];
-  let format = null, variableBitrate = false, frames = 0, audioBytes = 0;
-  for (const filePath of filePaths) {
-    if (!fs.existsSync(filePath)) {
-      throw new Error(`音频片段缺失，拒绝拼接：${path.basename(filePath)}`);
-    }
-    const input = fs.openSync(filePath, 'r');
-    let raw, stat;
-    try {
-      stat = fs.fstatSync(input, { bigint: true });
-      raw = fs.readFileSync(input);
-    } finally {
-      fs.closeSync(input);
-    }
-    const frameLengths = [];
-    const { ok, format: frame, variableBitrate: segmentVbr, frameCount } = analyzeMp3(raw, {
-      onFrame: length => frameLengths.push(length),
-    });
-    if (!ok) {
-      throw new Error(`音频片段不是有效 MP3，拒绝拼接：${path.basename(filePath)}`);
-    }
-    if (!format) {
-      format = frame;
-    } else if (!compatibleFrameFormat(frame, format)) {
-      throw new Error(`音频片段编码格式与其他片段不一致，拒绝拼接：${path.basename(filePath)}`);
-    }
-    frames += frameCount;
-    if (segmentVbr || format.bitrateIdx !== frame.bitrateIdx) variableBitrate = true;
-    const body = extractMp3Body(raw);
-    const bodyLength = body.length - frame.frameOffset;
-    const frameOffset = body.byteOffset - raw.byteOffset + frame.frameOffset;
-    segments.push({ filePath, stat, frameOffset, bodyLength, frameLengths });
-    audioBytes += bodyLength;
+  const segments = filePaths.map(readSegment);
+  const format = segments[0].format;
+  const timing = pauses ?? planSentenceGaps(format, Array(segments.length - 1).fill(gapSeconds), gapSeconds);
+  if (timing.gaps.length !== segments.length - 1) throw new Error('句间停顿数量与台词不一致');
+  for (const [index, segment] of segments.entries()) {
+    segment.gapFrames = index === 0 ? 0 : timing.gaps[index - 1].frameCount;
+  }
+  if (introAudio) {
+    const intro = inspectSegment(introAudio, 'intro.mp3');
+    // Keep the exact intro measured for this timeline, even if the asset changes during synthesis.
+    intro.audio = introAudio.subarray(intro.frameOffset, intro.frameOffset + intro.bodyLength);
+    intro.gapFrames = 0;
+    segments.unshift(intro);
   }
 
-  const gap = computeGap(format, gapSeconds);
-  const silence = gap.frameCount > 0 ? buildSilenceFrames(format, gapSeconds) : null;
-
-  const gaps = segments.length - 1;
-  audioBytes += (silence?.length ?? 0) * gaps;
-  const xing = variableBitrate ? buildSeekTable(format, frames + gap.frameCount * gaps, audioBytes,
-    mergedFrameLengths(segments, gap.frameCount, silence && silence.length / gap.frameCount)) : null;
+  let frames = 0, audioBytes = 0, variableBitrate = false;
+  const silenceByFrames = new Map();
+  for (const segment of segments) {
+    if (!compatibleFrameFormat(segment.format, format)) {
+      throw new Error(`音频片段编码格式与其他片段不一致，拒绝拼接：${path.basename(segment.filePath || 'intro.mp3')}`);
+    }
+    if (!silenceByFrames.has(segment.gapFrames)) {
+      silenceByFrames.set(segment.gapFrames, buildSilenceFrameCount(format, segment.gapFrames));
+    }
+    segment.silence = silenceByFrames.get(segment.gapFrames);
+    frames += segment.frameLengths.length + segment.gapFrames;
+    audioBytes += segment.bodyLength + (segment.silence?.length ?? 0);
+    if (segment.variableBitrate || format.bitrateIdx !== segment.format.bitrateIdx) variableBitrate = true;
+  }
+  const xing = variableBitrate ? buildSeekTable(format, frames, audioBytes, mergedFrameLengths(segments)) : null;
 
   // Publish only after every write succeeds, preserving any existing output on failure.
   const temp = path.join(path.dirname(outputFilePath), `.tmp-${randomUUID()}`);
@@ -139,9 +134,10 @@ function concatenateAudioFiles(filePaths, outputFilePath, { gapSeconds = SENTENC
   try {
     try {
       if (xing) writeAll(output, xing);
-      for (const [index, segment] of segments.entries()) {
-        if (index > 0 && silence) writeAll(output, silence);
-        copySegment(segment, output, buffer);
+      for (const segment of segments) {
+        if (segment.silence) writeAll(output, segment.silence);
+        if (segment.audio) writeAll(output, segment.audio);
+        else copySegment(segment, output, buffer);
       }
     } finally {
       fs.closeSync(output);
@@ -157,8 +153,8 @@ function concatenateAudioFiles(filePaths, outputFilePath, { gapSeconds = SENTENC
     fileSize: audioBytes + (xing?.length ?? 0),
     skippedCount: 0,
     totalFiles: filePaths.length,
-    sentenceGap: gap.seconds,
-    sentenceGapFrames: gap.frameCount,
+    sentenceGap: timing.sentenceGap,
+    sentenceGapFrames: timing.sentenceGapFrames,
   };
 }
 

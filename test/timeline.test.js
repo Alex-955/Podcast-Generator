@@ -275,3 +275,79 @@ for (const change of ['替换', '修改']) {
     assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('.tmp-')));
   });
 }
+
+test('无片头时用三种停顿拼接，相邻字幕界限落在对应的实际帧上', t => {
+  const { dir, entries } = setupEntries(t, [7, 3, 9, 4, 6]);
+  const texts = ['书里记的数目靠谱吗？', '它来自附录里的清单。', '还有读者关心保存的方法——', '换个角度，看纸张留下的痕迹。', '为什么会这样？'];
+  const speech = entries.map((entry, i) => {
+    entry.text = texts[i];
+    const bytes = fs.readFileSync(entry.filePath);
+    bytes[bytes.length - 1] = i + 1;
+    fs.writeFileSync(entry.filePath, bytes);
+    return bytes;
+  });
+  const timeline = buildSentenceTimeline(entries, { introPath: path.join(dir, 'missing.mp3') });
+  const output = path.join(dir, 'full.mp3');
+  concatenateAudioFiles(entries.map(entry => entry.filePath), output, timeline.mergeOptions);
+  const gapFrames = [0, 8, 18, 23, 18];
+  const expected = Buffer.concat(speech.flatMap((bytes, i) => [makeMp3(gapFrames[i]), bytes]));
+  assert.deepEqual(fs.readFileSync(output), expected);
+  assert.equal(timeline.sentenceGap, undefined);
+  for (const [index, sentence] of timeline.sentences.entries()) {
+    const previousEnd = index ? timeline.sentences[index - 1].endTime : 0;
+    approx(sentence.startTime, previousEnd + gapFrames[index] * 0.024);
+  }
+  approx(timeline.totalDuration, analyzeMp3(expected).durationSeconds);
+});
+
+test('2.4 秒片头在第一句前直接拼入，Xing 帧数、定位表和字幕计入同一片头与停顿', t => {
+  const { dir, entries } = setupEntries(t, [5, 7, 4]);
+  entries[0].text = '那是什么？';
+  const introPath = path.join(dir, 'intro.mp3');
+  const intro = makeMp3(100, { header: Buffer.from([0xff, 0xf3, 0x84, 0xc0]), frameSize: 192 });
+  const introTag = makeMp3(1);
+  introTag.write('Info', 13);
+  fs.writeFileSync(introPath, Buffer.concat([introTag, intro]));
+  const timeline = buildSentenceTimeline(entries, { introPath });
+  fs.unlinkSync(introPath);
+  const output = path.join(dir, 'full.mp3');
+  concatenateAudioFiles(entries.map(entry => entry.filePath), output, timeline.mergeOptions);
+  const bytes = fs.readFileSync(output);
+  const analysis = analyzeMp3(bytes);
+  assert.equal(bytes.toString('ascii', 13, 17), 'Xing');
+  assert.equal(bytes.readUInt32BE(21), 100 + 5 + 8 + 7 + 18 + 4);
+  assert.equal(bytes.readUInt32BE(21), analysis.frameCount);
+  assert.equal(bytes.readUInt32BE(25), bytes.length);
+  const seekHeaderLength = analysis.format.frameOffset;
+  assert.deepEqual(bytes.subarray(seekHeaderLength), Buffer.concat([intro, makeMp3(42)]));
+  for (let percent = 1; percent < 100; percent++) {
+    const frame = Math.floor(analysis.frameCount * percent / 100);
+    const offset = seekHeaderLength + Math.min(frame, 100) * 192 + Math.max(frame - 100, 0) * 144;
+    assert.equal(bytes[29 + percent], Math.floor(256 * offset / bytes.length));
+  }
+  approx(timeline.sentences[0].startTime, 2.4);
+  approx(timeline.sentences[1].startTime, (100 + 5 + 8) * 0.024);
+  approx(timeline.sentences[2].startTime, (100 + 5 + 8 + 7 + 18) * 0.024);
+  approx(timeline.totalDuration, analysis.durationSeconds);
+});
+
+test('可选片头缺失、无效、超出时长或与 TTS 格式不兼容时从人声开始', t => {
+  const { dir, entries } = setupEntries(t, [2]);
+  const introPath = path.join(dir, 'intro.mp3');
+  const out = path.join(dir, 'full.mp3');
+  const speech = fs.readFileSync(entries[0].filePath);
+  for (const intro of [null, Buffer.from('bad'), makeMp3(83), makeMp3(126),
+    makeMp3(100, { header: HEADER_48K, frameSize: FRAME_SIZE_48K })]) {
+    if (intro) fs.writeFileSync(introPath, intro);
+    const timeline = buildSentenceTimeline(entries, { introPath });
+    concatenateAudioFiles(entries.map(entry => entry.filePath), out, timeline.mergeOptions);
+    assert.equal(timeline.sentences[0].startTime, 0);
+    assert.deepEqual(fs.readFileSync(out), speech);
+  }
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === introPath) fs.unlinkSync(file);
+    return read(file, ...args);
+  });
+  assert.equal(buildSentenceTimeline(entries, { introPath }).sentences[0].startTime, 0);
+});

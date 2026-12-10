@@ -9,7 +9,7 @@ const { atomicWrite } = require('./atomicWrite');
 const {
   analyzeMp3,
   compatibleFrameFormat,
-  computeGap,
+  planSentenceGaps,
   isValidMp3,
   SENTENCE_GAP_SECONDS,
 } = require('./mp3Utils');
@@ -129,18 +129,38 @@ async function synthesizeSentence({
   throw wrapped;
 }
 
-/**
- * B0-5：完全由实际片段文件的帧解析结果构建时间轴。
- *
- * 句间 gap 先按 MP3 帧量化（computeGap），时间轴累计与 audioMerger 的
- * 静音帧插入使用同一个量化结果，因此：
- *   - 每句 startTime/endTime 与合并产物中的真实位置精确一致；
- *   - totalDuration === 末句 endTime === 合并产物时长（同一帧计数口径）。
- * 显示层取整只发生在前端 formatTime。
- *
- * @param {Array<{filePath: string, fileName: string, speaker: string, text: string, emotion?: string}>} entries
- */
-function buildSentenceTimeline(entries, { gapSeconds = SENTENCE_GAP_SECONDS } = {}) {
+// Only use a bundled, approved intro that fits the speech stream without transcoding.
+const DEFAULT_INTRO_PATH = path.resolve(__dirname, '../../assets/audio/intro.mp3');
+
+function readIntro(file, speechFormat) {
+  let audio;
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    // Three seconds at the maximum Layer III bitrate fits in 120 kB, plus tag headroom.
+    if (!stat?.isFile() || stat.size > 256 * 1024) return;
+    audio = fs.readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  const { format, durationSeconds } = analyzeMp3(audio);
+  if (!format || !compatibleFrameFormat(format, speechFormat) || durationSeconds < 2 || durationSeconds > 3) return;
+  const mono = frame => (frame.rawHeader[3] >> 6) === 3;
+  if (mono(format) !== mono(speechFormat)) return;
+  return { audio, durationSeconds };
+}
+
+function pauseBefore(previous, current) {
+  const nextText = current.text?.trim() || '';
+  const lastText = previous.text?.trim() || '';
+  if (/^(?:再来看|换个角度|换个话题|说到另一个|另一个(?:问题|例子|案例)|另一方面|回到(?:最初|开头))/.test(nextText)) return 0.55;
+  if (/[—…，,][”」』"']?$/.test(lastText) ||
+      (previous.speaker !== current.speaker && /[?？][”」』"']?$/.test(lastText))) return 0.18;
+  return SENTENCE_GAP_SECONDS;
+}
+
+/** Measure the speech, intro and pauses that will actually be written by the merger. */
+function buildSentenceTimeline(entries, { gapSeconds, introPath = DEFAULT_INTRO_PATH } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('没有可合成的台词');
   }
@@ -160,12 +180,15 @@ function buildSentenceTimeline(entries, { gapSeconds = SENTENCE_GAP_SECONDS } = 
     return durationSeconds;
   });
 
-  const gap = computeGap(format, gapSeconds);
-  let cursor = 0;
+  const intro = readIntro(introPath, format);
+  const boundarySeconds = entries.slice(1).map((entry, i) => gapSeconds ?? pauseBefore(entries[i], entry));
+  const pauses = planSentenceGaps(format, boundarySeconds, gapSeconds);
+  let cursor = intro?.durationSeconds ?? 0;
   const sentences = entries.map((entry, index) => {
+    if (index > 0) cursor += pauses.gaps[index - 1].seconds;
     const startTime = cursor;
     const endTime = cursor + durations[index];
-    cursor = endTime + gap.seconds;
+    cursor = endTime;
     const sentence = {
       index,
       speaker: entry.speaker,
@@ -183,8 +206,9 @@ function buildSentenceTimeline(entries, { gapSeconds = SENTENCE_GAP_SECONDS } = 
   return {
     sentences,
     totalDuration: sentences[sentences.length - 1].endTime,
-    sentenceGap: gap.seconds,
-    sentenceGapFrames: gap.frameCount,
+    sentenceGap: pauses.sentenceGap,
+    sentenceGapFrames: pauses.sentenceGapFrames,
+    mergeOptions: { pauses, introAudio: intro?.audio },
     measurement: 'mp3-frame-count',
   };
 }
@@ -294,7 +318,7 @@ async function synthesizeDialogueScript(dialogueList, workDir, voiceMapping, opt
     }
   }
 
-  const { sentences, ...timeline } = buildSentenceTimeline(entries);
+  const { sentences, ...timeline } = buildSentenceTimeline(entries, { introPath: options.introPath });
   const dialogue = sentences.map((sentence, index) => ({
     ...sentence, filePath: entries[index].filePath, fileSize: entries[index].fileSize,
   }));

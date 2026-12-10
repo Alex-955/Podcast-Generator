@@ -21,7 +21,7 @@ const SAMPLE_RATES = {
   0: [11025, 12000, 8000],  // MPEG-2.5
 };
 
-/** 句间自然停顿（秒）。ttsService 的时间轴与此常量保持一致 */
+/** 普通句间的目标停顿秒数（实际停顿按帧量化）。 */
 const SENTENCE_GAP_SECONDS = 0.42;
 
 /** 移除 ID3v2 头部（若存在） */
@@ -187,19 +187,31 @@ function computeGap(format, seconds) {
   };
 }
 
-/**
- * 生成指定时长的静音帧序列（复用源音频帧头，清除 padding 位）
- * 帧数由 computeGap 量化，与时间轴口径一致。
- */
+/** Quantize once for both the caption timeline and the merged stream. */
+function planSentenceGaps(format, boundarySeconds, defaultSeconds = SENTENCE_GAP_SECONDS) {
+  const gaps = boundarySeconds.map(seconds => computeGap(format, seconds));
+  const first = gaps[0] ?? computeGap(format, defaultSeconds);
+  const uniform = gaps.every(gap => gap.frameCount === first.frameCount);
+  return {
+    gaps,
+    sentenceGap: uniform ? first.seconds : undefined,
+    sentenceGapFrames: uniform ? first.frameCount : undefined,
+  };
+}
+
 function buildSilenceFrames(format, seconds) {
-  if (!format || seconds <= 0) return null;
+  return buildSilenceFrameCount(format, computeGap(format, seconds).frameCount);
+}
+
+/** Build exactly the number of frames assigned to this boundary. */
+function buildSilenceFrameCount(format, frameCount) {
+  if (!frameCount) return null;
 
   // 清除 padding 位，保证每个静音帧长度一致
   const header = Buffer.from(format.rawHeader);
   header[2] = header[2] & 0xfd;
   const frameLength = Math.floor((format.samplesPerFrame / 8) * format.bitrate / format.sampleRate);
 
-  const { frameCount } = computeGap(format, seconds);
   const frame = Buffer.alloc(frameLength);
   header.copy(frame, 0);
 
@@ -221,6 +233,8 @@ module.exports = {
   analyzeMp3,
   getMp3DurationSeconds,
   computeGap,
+  planSentenceGaps,
   buildSilenceFrames,
+  buildSilenceFrameCount,
   isValidMp3,
 };

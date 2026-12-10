@@ -580,7 +580,8 @@
         analyzePodcast(currentPodcast);
       }
 
-      const shouldIntro = !skipIntro && bgmMode !== 'off' && (audioEl.currentTime || 0) < 0.25 && !audioEl.ended;
+      const hasRecordedIntro = currentPodcast?.sentences?.[0]?.startTime > 0;
+      const shouldIntro = !skipIntro && !hasRecordedIntro && bgmMode !== 'off' && (audioEl.currentTime || 0) < 0.25 && !audioEl.ended;
       if (shouldIntro) {
         setPhase('intro');
         const started = await startBgmAtGain(bgmMode, BGM_INTRO_GAIN, 0.45, token);
