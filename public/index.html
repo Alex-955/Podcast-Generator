@@ -83,7 +83,16 @@
           <div id="panelUrl" class="tab-panel is-active" role="tabpanel" aria-labelledby="tabBtnUrl">
             <label for="inputUrl" class="sr-only">文章或公众号链接</label>
             <div class="url-field-wrap">
-              <input type="url" id="inputUrl" class="field-input" placeholder="粘贴文章或公众号链接 (https://...)" autocomplete="off" spellcheck="false">
+              <textarea id="inputUrl" class="field-input url-lines" rows="1" placeholder="粘贴文章链接，多篇可每行一个" autocomplete="off" spellcheck="false"></textarea>
+            </div>
+            <div id="batchControls" class="batch-controls hidden">
+              <p id="batchHint" class="batch-hint" role="status"></p>
+              <div class="batch-actions">
+                <select id="batchStyle" class="field-select" aria-label="批量节目风格">
+                  <option value="deep_dive">深度主讲</option><option value="dialogue">轻松对谈</option><option value="debate">正反交锋</option>
+                </select>
+                <button type="button" id="btnBatchGenerate" class="btn btn-primary">批量加入队列</button>
+              </div>
             </div>
             <div class="input-action-row">
               <button type="button" id="btnFetchUrl" class="btn btn-primary btn-block">
@@ -242,7 +251,7 @@
               <span id="progressStatusBadge" class="state-chip is-running">生成中</span>
               <span id="stageElapsed" class="elapsed-time">已耗时 0s</span>
             </div>
-            <button type="button" id="btnCancelTask" class="btn btn-ghost btn-sm">取消生成</button>
+
           </div>
 
           <h2 id="progressTaskTitle" class="progress-task-title">正在准备生成双人播客</h2>
@@ -300,12 +309,11 @@
             </div>
           </div>
 
-          <!-- 失败或取消恢复面板 -->
-          <div id="taskErrorBanner" class="inline-callout is-error hidden" role="alert">
-            <p id="taskErrorText" class="callout-msg"></p>
-            <p id="taskResumeHint" class="callout-hint hidden"></p>
-            <div id="taskErrorActions" class="callout-actions"></div>
-          </div>
+        </section>
+
+        <section id="queuePanel" class="elevated-sheet queue-panel hidden" aria-labelledby="queueHeading">
+          <div class="section-head"><h2 id="queueHeading" class="rail-heading">生成队列</h2></div>
+          <ul id="queueList" class="queue-list"></ul>
         </section>
 
         <!-- 4. 本地历史播客 -->

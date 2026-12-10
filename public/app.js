@@ -1,6 +1,37 @@
 (function () {
   'use strict';
 
+  // Kept in the shipped workbench entry so the portable and desktop allowlists stay identical.
+  function parseUrlLines(value) {
+    return value.split(/\r\n|[\r\n]/).map(line => line.trim()).filter(Boolean).map(line => {
+      let valid = false;
+      if (/^https?:\/\/[^/\\\s]/i.test(line) && !/[\s\\]/.test(line)) {
+        try {
+          const url = new URL(line);
+          valid = Boolean(url.hostname && !url.username && !url.password);
+        } catch { /* Keep the invalid line for the batch result. */ }
+      }
+      return { line, valid };
+    });
+  }
+
+  function generateLabel(count, busy) {
+    if (count >= 2) return `批量加入队列（${count} 篇）`;
+    return busy ? '加入生成队列' : '开始生成双人播客';
+  }
+
+  function classifyQueue(items, now) {
+    const live = items.filter(t => t.status === 'running' || t.status === 'queued');
+    const recent = items.filter(t => (t.status === 'failed' || t.status === 'cancelled') &&
+      Date.parse(t.updatedAt || t.createdAt) >= now - 86400000);
+    return { running: live.find(t => t.status === 'running'), busy: live.length > 0, rows: [...live, ...recent] };
+  }
+
+  if (typeof module === 'object' && module.exports && typeof document === 'undefined') {
+    module.exports = { parseUrlLines, generateLabel, classifyQueue };
+    return;
+  }
+
   const DEFAULT_BASE_URL = 'https://api.deepseek.com';
   const MAX_CONTENT_LENGTH = 12000;
   const MAX_LINE_TEXT_LENGTH = 2000;
@@ -23,7 +54,6 @@
     visionConfig: 'ai_podcast_vision_config',
     ttsConfig: 'ai_podcast_tts_config',
     podcastStyle: 'ai_podcast_script_style',
-    activeTaskId: 'ai_podcast_active_task_id',
     autoCheckUpdates: 'ai_podcast_auto_check_updates',
     ignoredUpdateVersion: 'ai_podcast_ignored_update_version',
   };
@@ -280,9 +310,6 @@
     modalVisionKeyEndpoint: '',
     modalTtsProvider: 'edge',
     modalTtsSpeed: 'relaxed',
-    modalTtsSpeedChanged: false,
-    ttsSpeedOverrideTaskId: null,
-    ttsSettingsOverrideTaskId: null,
     modalVolcAuthMode: 'apiKey',
     uiInputTab: 'url',
     podcastStyle: normalizePodcastStyleClient(readStorage(STORAGE_KEYS.podcastStyle)),
@@ -300,9 +327,18 @@
     fullPreviewExpanded: false,
     llmModelsCache: new Map(),
     activeTask: null,
+    tasks: [],
+    queueReady: false,
+    ttsOverrides: new Set(),
+    speedOverrides: new Set(),
+    modalTtsSpeedChanged: false,
+    queueRevision: 0,
+    pageHidden: false,
+    submittingDraft: false,
+    queueActions: new Set(),
+    queueViewKey: '',
     pollTimer: null,
     pollInFlight: false,
-    elapsedTimer: null,
     historyItems: [],
     collections: [],
     collectionsTotalCount: 0,
@@ -497,10 +533,15 @@
     btnEditInput: document.getElementById('btnEditInput'),
     btnStartGenerate: document.getElementById('btnStartGenerate'),
 
+    batchControls: document.getElementById('batchControls'),
+    batchHint: document.getElementById('batchHint'),
+    batchStyle: document.getElementById('batchStyle'),
+    btnBatchGenerate: document.getElementById('btnBatchGenerate'),
+    queuePanel: document.getElementById('queuePanel'),
+    queueList: document.getElementById('queueList'),
     progressSection: document.getElementById('progressSection'),
     progressStatusBadge: document.getElementById('progressStatusBadge'),
     stageElapsed: document.getElementById('stageElapsed'),
-    btnCancelTask: document.getElementById('btnCancelTask'),
     progressTaskTitle: document.getElementById('progressTaskTitle'),
     stageStepper: document.getElementById('stageStepper'),
     taskMeterTrack: document.getElementById('taskMeterTrack'),
@@ -508,10 +549,6 @@
     progressMessage: document.getElementById('progressMessage'),
     cacheHitBadge: document.getElementById('cacheHitBadge'),
     activeSpeakerChip: document.getElementById('activeSpeakerChip'),
-    taskErrorBanner: document.getElementById('taskErrorBanner'),
-    taskErrorText: document.getElementById('taskErrorText'),
-    taskResumeHint: document.getElementById('taskResumeHint'),
-    taskErrorActions: document.getElementById('taskErrorActions'),
 
     historyCount: document.getElementById('historyCount'),
     btnNewCollection: document.getElementById('btnNewCollection'),
@@ -862,6 +899,7 @@
     invalidateConfirmedDraft();
     hideParseError();
     positionTabIndicator(immediateIndicator);
+    updateGenerateControls();
   }
 
   function updateTextCounter() {
@@ -1158,9 +1196,7 @@
       const previewSpan = dom.btnPreviewText.querySelector('span');
       if (previewSpan) previewSpan.textContent = '已在下方预览';
     }
-    const busy = hasActiveRunningTask();
-    dom.btnStartGenerate.disabled = busy;
-    dom.btnStartGenerate.querySelector('span').textContent = busy ? '当前已有任务生成中' : '开始生成双人播客';
+    updateGenerateControls();
     if (recommendStyle) {
       requestStyleRecommendation(draft);
     }
@@ -1211,6 +1247,7 @@
 
   async function handleFetchUrl() {
     const url = dom.inputUrl.value.trim();
+    if (parseUrlLines(url).length > 1) return;
     if (!url) {
       showParseError('请先粘贴文章或微信公众号链接。', dom.inputUrl);
       return;
@@ -1633,56 +1670,78 @@
     };
   }
 
-  function hasActiveRunningTask() {
-    return state.activeTask && ['queued', 'running'].includes(state.activeTask.status);
+  function updateGenerateControls() {
+    const count = state.uiInputTab === 'url' ? parseUrlLines(dom.inputUrl.value).length : 0;
+    const batch = count > 1;
+    dom.batchControls.classList.toggle('hidden', !batch);
+    dom.btnFetchUrl.classList.toggle('hidden', batch);
+    dom.inputUrl.rows = Math.min(5, Math.max(1, count));
+    dom.batchStyle.value = state.podcastStyle;
+    if (batch) dom.batchHint.textContent = `检测到 ${count} 行，将按顺序加入生成队列。`;
+    const busy = state.tasks.some(t => t.status === 'queued' || t.status === 'running');
+    dom.btnBatchGenerate.textContent = generateLabel(count, busy);
+    dom.btnStartGenerate.querySelector('span').textContent = generateLabel(1, busy);
+    dom.btnStartGenerate.disabled = dom.btnBatchGenerate.disabled = state.submittingDraft;
+  }
+
+  function postTask(source, settings) {
+    return apiJson('/api/tasks', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...source, ...settings }),
+    });
   }
 
   async function handleStartGenerate() {
-    if (!state.confirmedDraft) {
-      showToast('请先解析文章或预览确认正文');
-      return;
-    }
-    if (hasActiveRunningTask()) {
-      showToast('当前已有任务正在生成，请等待完成或先取消');
-      return;
-    }
-
-    const draftSnapshot = { ...state.confirmedDraft };
-    dom.btnStartGenerate.disabled = true;
-
+    if (state.submittingDraft) return;
+    const raw = dom.inputUrl.value;
+    const lines = state.uiInputTab === 'url' ? parseUrlLines(raw) : [];
+    const draft = state.confirmedDraft;
+    if (lines.length < 2 && !draft) return;
+    state.submittingDraft = true;
+    updateGenerateControls();
     try {
-      const task = await apiJson('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode: 'text',
-          sourceType: ['url', 'text', 'image'].includes(draftSnapshot.mode) ? draftSnapshot.mode : 'text',
-          title: draftSnapshot.title,
-          content: draftSnapshot.content,
-          podcastStyle: state.podcastStyle,
-          ...buildCredsPayload(),
-          tts: buildTtsPayload(),
-        }),
-      });
-
-      invalidateConfirmedDraft();
-      state.ttsSpeedOverrideTaskId = null;
-      state.ttsSettingsOverrideTaskId = null;
-      setActiveTask(task);
-      if (window.innerWidth <= 900) {
-        dom.progressSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      const settings = { podcastStyle: state.podcastStyle, ...buildCredsPayload(), tts: buildTtsPayload() };
+      if (lines.length > 1) {
+        const failed = [];
+        let full = false;
+        for (const { line, valid } of lines) {
+          if (!valid) { failed.push(line); continue; }
+          try {
+            const task = await postTask({ mode: 'url', sourceType: 'url', url: line }, settings);
+            acceptTask(task);
+          } catch (err) {
+            failed.push(line);
+            if (err.code === 'QUEUE_FULL') full = true;
+          }
+        }
+        if (state.uiInputTab === 'url' && dom.inputUrl.value === raw) dom.inputUrl.value = failed.join('\n');
+        showToast(`成功 ${lines.length - failed.length} 篇，失败 ${failed.length} 篇${full ? ' · 队列已满（最多 20 篇）' : ''}`);
+      } else {
+        const task = await postTask({ mode: 'text', sourceType: draft.mode, title: draft.title, content: draft.content }, settings);
+        if (draft === state.confirmedDraft) {
+          if (draft.mode === 'url') dom.inputUrl.value = '';
+          else {
+            dom.inputTitle.value = dom.inputText.value = '';
+            updateTextCounter();
+            if (draft.mode === 'image') clearSelectedImages();
+          }
+          invalidateConfirmedDraft();
+        }
+        acceptTask(task);
+        showToast(task.status === 'queued' ? '已加入生成队列' : '已开始生成双人播客');
       }
-      startPolling();
-      showToast('已加入后台生成队列，开始制作双人播客');
     } catch (err) {
       handleCredentialOrTaskError(err);
     } finally {
-      dom.btnStartGenerate.disabled = hasActiveRunningTask();
+      state.submittingDraft = false;
+      updateGenerateControls();
     }
   }
 
   function handleCredentialOrTaskError(err) {
-    const msg = err.message || '请求未能完成';
+    const msg = err.code === 'QUEUE_FULL' ? '生成队列已满（最多 20 篇），请等一篇完成后再试' :
+      err.code === 'TASK_ALREADY_RUNNING' ? '这期播客已有微调任务，请等待完成或在队列中取消' :
+      safeTaskText(err.message) || '请求未能完成';
     showToast(msg);
     if (err.status === 400) {
       if (/语音|MiniMax|火山|豆包|音色|TTS|AppID|Access Key|资源版本/i.test(msg)) {
@@ -1693,51 +1752,67 @@
     }
   }
 
-  function setActiveTask(task) {
-    state.activeTask = task;
-    if (task && task.id) {
-      writeStorage(STORAGE_KEYS.activeTaskId, task.id);
-      if (dom.studioRail) dom.studioRail.classList.add('has-task');
-      renderTaskProgress(task);
-    } else {
-      writeStorage(STORAGE_KEYS.activeTaskId, '');
-      stopPolling();
-      stopElapsedTimer();
-      dom.progressSection.classList.add('hidden');
-      if (dom.studioRail) dom.studioRail.classList.remove('has-task');
-    }
-    if (state.confirmedDraft) {
-      const busy = hasActiveRunningTask();
-      dom.btnStartGenerate.disabled = busy;
-      dom.btnStartGenerate.querySelector('span').textContent = busy ? '当前已有任务生成中' : '开始生成双人播客';
-    }
-    updateScriptEditAvailability();
+  function safeTaskText(text) {
+    return window.InkCastPublicModel.redactProviderDetail(String(text || ''), collectKnownClientSecrets());
   }
 
-  function startPolling() {
-    stopPolling();
-    startElapsedTimer();
-    state.pollTimer = window.setInterval(pollCurrentTask, POLL_INTERVAL_MS);
+  function taskLabel(task) {
+    let host = '';
+    try { host = new URL(task.input?.url).hostname; } catch { /* Text or image input. */ }
+    return safeTaskText(task.podcastTitle || task.input?.title || host || SOURCE_TYPE_LABELS[task.sourceType] || '文章');
+  }
+
+  function renderQueue() {
+    const { running, rows } = classifyQueue(state.tasks, Date.now());
+    state.activeTask = running;
+    dom.progressSection.classList.toggle('hidden', !running);
+    dom.studioRail.classList.toggle('has-task', Boolean(running));
+    if (running) renderTaskProgress(running);
+    updateGenerateControls();
+    const key = JSON.stringify(rows.map(t => [t.id, t.status, t.queuePosition, t.input?.title, t.input?.url,
+      t.podcastTitle, t.podcastStyle, t.error, t.hasScript, state.queueActions.has(t.id)]));
+    if (state.queueViewKey === key) return;
+    state.queueViewKey = key;
+    dom.queuePanel.classList.toggle('hidden', !rows.length);
+    dom.queueList.replaceChildren(...rows.map(task => {
+      const row = document.createElement('li');
+      row.className = 'queue-row';
+      const body = document.createElement('div');
+      const title = document.createElement('p');
+      title.className = 'queue-title';
+      title.textContent = taskLabel(task);
+      const meta = document.createElement('div');
+      meta.className = 'queue-meta';
+      const badge = document.createElement('span');
+      badge.className = 'queue-status is-' + task.status;
+      badge.textContent = { running: '生成中', queued: `排队第 ${task.queuePosition} 位`, failed: '失败', cancelled: '已取消' }[task.status];
+      meta.append(badge, PODCAST_STYLE_LABELS[task.podcastStyle] || '双人播客');
+      body.append(title, meta);
+      if (task.error?.message) {
+        const error = document.createElement('p');
+        error.className = 'queue-error';
+        error.textContent = safeTaskText(task.error.message);
+        body.appendChild(error);
+      }
+      const pending = task.status === 'running' || task.status === 'queued';
+      const button = createActionBtn(pending ? '取消' : task.hasScript ? '断点继续' : '重新排队', 'btn btn-ghost btn-sm',
+        () => changeQueuedTask(task, pending));
+      button.disabled = state.queueActions.has(task.id);
+      row.append(body, button);
+      return row;
+    }));
+  }
+
+  function acceptTask(task) {
+    state.queueRevision++;
+    state.tasks = [...state.tasks.filter(t => t.id !== task.id), task];
+    renderQueue();
+    void pollCurrentTask();
   }
 
   function stopPolling() {
-    if (state.pollTimer) {
-      window.clearInterval(state.pollTimer);
-      state.pollTimer = null;
-    }
-  }
-
-  function startElapsedTimer() {
-    stopElapsedTimer();
-    updateElapsedLabel();
-    state.elapsedTimer = window.setInterval(updateElapsedLabel, 500);
-  }
-
-  function stopElapsedTimer() {
-    if (state.elapsedTimer) {
-      window.clearInterval(state.elapsedTimer);
-      state.elapsedTimer = null;
-    }
+    window.clearTimeout(state.pollTimer);
+    state.pollTimer = null;
   }
 
   function updateElapsedLabel() {
@@ -1757,76 +1832,47 @@
   }
 
   async function pollCurrentTask() {
-    if (!state.activeTask?.id || state.pollInFlight) return;
+    if (state.pollInFlight || state.pageHidden) return;
+    stopPolling();
     state.pollInFlight = true;
+    const revision = state.queueRevision;
+    let retry = false;
     try {
-      const task = await apiJson(`/api/tasks/${encodeURIComponent(state.activeTask.id)}`);
-      state.activeTask = task;
-      renderTaskProgress(task);
-
-      if (task.status === 'completed') {
-        stopPolling();
-        stopElapsedTimer();
-        writeStorage(STORAGE_KEYS.activeTaskId, '');
+      const { items } = await apiJson('/api/tasks?limit=40');
+      if (revision !== state.queueRevision || state.pageHidden) return;
+      const previous = new Map(state.tasks.map(t => [t.id, t.status]));
+      const completed = items.filter(t => t.status === 'completed' && previous.get(t.id) !== 'completed' &&
+        (state.queueReady || previous.has(t.id)));
+      state.tasks = items;
+      state.queueReady = true;
+      renderQueue();
+      if (completed.length) {
         await loadHistoryList();
-        if (task.podcast) {
-          loadPodcast(task.podcast, { autoplay: false });
-        }
-        if (task.targetPodcastId) {
-          const cached = task.progress?.cachedSegments || 0;
-          const total = task.progress?.totalSegments || task.podcast?.sentences?.length || 0;
-          showToast(`《${task.podcastTitle || '当前播客'}》微调重拼完成（缓存命中 ${cached}/${total} 句）`);
-        } else {
-          showToast(`播客《${task.podcastTitle || '新剧集'}》已生成完毕`);
-        }
-        window.setTimeout(() => {
-          if (state.activeTask?.id === task.id && state.activeTask?.status === 'completed') {
-            setActiveTask(null);
-          }
-        }, 1600);
-      } else if (task.status === 'failed' || task.status === 'cancelled') {
-        stopPolling();
-        stopElapsedTimer();
+        showToast(completed.length === 1 ? `《${taskLabel(completed[0])}》已生成` : `${completed.length} 篇播客已生成`);
       }
-    } catch (err) {
-      if (err.status === 404) {
-        setActiveTask(null);
-      }
+    } catch {
+      retry = true;
     } finally {
       state.pollInFlight = false;
+      if (!state.pageHidden) {
+        if (revision !== state.queueRevision) void pollCurrentTask();
+        else if (retry || classifyQueue(state.tasks, Date.now()).busy) {
+          state.pollTimer = window.setTimeout(pollCurrentTask, retry ? 5000 : POLL_INTERVAL_MS);
+        }
+      }
     }
   }
 
   function renderTaskProgress(task) {
     dom.progressSection.classList.remove('hidden');
 
-    const title = task.podcastTitle || task.input?.title || '正在处理文章并准备播客';
+    const title = taskLabel(task);
     dom.progressTaskTitle.textContent = title;
 
-    const status = task.status;
-    dom.progressStatusBadge.className = 'state-chip';
-    if (status === 'queued' || status === 'running') {
-      dom.progressStatusBadge.classList.add('is-running');
-      dom.progressStatusBadge.textContent = status === 'queued' ? '排队中' : '生成中';
-      dom.btnCancelTask.classList.remove('hidden');
-      dom.btnCancelTask.disabled = false;
-    } else if (status === 'completed') {
-      dom.progressStatusBadge.classList.add('is-done');
-      dom.progressStatusBadge.textContent = '已完成';
-      dom.btnCancelTask.classList.add('hidden');
-    } else if (status === 'cancelled') {
-      dom.progressStatusBadge.classList.add('is-cancelled');
-      dom.progressStatusBadge.textContent = '已取消';
-      dom.btnCancelTask.classList.add('hidden');
-    } else {
-      dom.progressStatusBadge.classList.add('is-failed');
-      dom.progressStatusBadge.textContent = '已中断';
-      dom.btnCancelTask.classList.add('hidden');
-    }
-
+    dom.progressStatusBadge.className = 'state-chip is-running';
+    dom.progressStatusBadge.textContent = '生成中';
     updateStepper(task);
     updateMeterAndChips(task);
-    updateTaskErrorBanner(task);
     updateElapsedLabel();
   }
 
@@ -1866,11 +1912,11 @@
       const pct = Math.min(100, Math.round((prog.completedSegments / prog.totalSegments) * 100));
       dom.taskMeterFill.style.width = `${pct}%`;
       dom.taskMeterTrack.setAttribute('aria-valuenow', String(pct));
-      dom.progressMessage.textContent = `已完成 ${prog.completedSegments}/${prog.totalSegments} 句${prog.message ? ` · ${prog.message}` : ''}`;
+      dom.progressMessage.textContent = `已完成 ${prog.completedSegments}/${prog.totalSegments} 句${prog.message ? ` · ${safeTaskText(prog.message)}` : ''}`;
     } else if (running) {
       dom.taskMeterFill.classList.add('is-indeterminate');
       dom.taskMeterTrack.removeAttribute('aria-valuenow');
-      dom.progressMessage.textContent = prog.message || `${prog.stageLabel || '处理中'}…`;
+      dom.progressMessage.textContent = safeTaskText(prog.message || `${prog.stageLabel || '处理中'}…`);
     } else {
       const donePct = prog.totalSegments > 0
         ? Math.round((prog.completedSegments / prog.totalSegments) * 100)
@@ -1889,57 +1935,10 @@
 
     if (running && prog.currentSpeaker) {
       const host = isHostSpeaker(prog.currentSpeaker);
-      dom.activeSpeakerChip.textContent = `当前合成：${displaySpeakerName(prog.currentSpeaker)}`;
+      dom.activeSpeakerChip.textContent = `当前合成：${safeTaskText(displaySpeakerName(prog.currentSpeaker))}`;
       dom.activeSpeakerChip.className = `meta-pill ${host ? 'is-host' : 'is-guest'}`;
     } else {
       dom.activeSpeakerChip.classList.add('hidden');
-    }
-  }
-
-  function updateTaskErrorBanner(task) {
-    if (task.status !== 'failed' && task.status !== 'cancelled') {
-      dom.taskErrorBanner.classList.add('hidden');
-      dom.taskErrorActions.textContent = '';
-      return;
-    }
-
-    dom.taskErrorBanner.classList.remove('hidden');
-    dom.taskErrorBanner.classList.toggle('is-cancelled', task.status === 'cancelled');
-
-    if (task.status === 'cancelled') {
-      dom.taskErrorText.textContent = '已取消当前生成。你可以随时从断点继续，或放弃并重新导入文稿。';
-    } else {
-      dom.taskErrorText.textContent = task.error?.message || '生成过程中遇到意外错误。';
-    }
-
-    if (task.hasScript) {
-      dom.taskResumeHint.textContent = '剧本与已完成的单句音频已缓存，续跑将直接跳过模型生成阶段。';
-      dom.taskResumeHint.classList.remove('hidden');
-    } else {
-      dom.taskResumeHint.classList.add('hidden');
-    }
-
-    dom.taskErrorActions.textContent = '';
-    const isExtractFailure = task.status === 'failed' && task.error?.stage === 'extract';
-
-    if (isExtractFailure) {
-      const switchBtn = createActionBtn('切换到直接贴正文', 'btn btn-primary btn-sm', () => {
-        setActiveTask(null);
-        switchTab('text');
-        dom.inputText.focus();
-      });
-      const retryBtn = createActionBtn('原链接重试', 'btn btn-subtle btn-sm', () => handleResumeTask(task.id));
-      const discardBtn = createActionBtn('放弃', 'btn btn-ghost btn-sm', () => setActiveTask(null));
-      dom.taskErrorActions.append(switchBtn, retryBtn, discardBtn);
-    } else if (task.status === 'failed' && task.error?.stage === 'tts') {
-      const resumeBtn = createActionBtn('从断点继续生成', 'btn btn-primary btn-sm', () => handleResumeTask(task.id));
-      const switchTtsBtn = createActionBtn('切换语音服务商', 'btn btn-subtle btn-sm', () => openSettingsModal('tts'));
-      const discardBtn = createActionBtn('放弃', 'btn btn-ghost btn-sm', () => setActiveTask(null));
-      dom.taskErrorActions.append(resumeBtn, switchTtsBtn, discardBtn);
-    } else {
-      const resumeBtn = createActionBtn('从断点继续生成', 'btn btn-primary btn-sm', () => handleResumeTask(task.id));
-      const discardBtn = createActionBtn('放弃', 'btn btn-ghost btn-sm', () => setActiveTask(null));
-      dom.taskErrorActions.append(resumeBtn, discardBtn);
     }
   }
 
@@ -1952,50 +1951,30 @@
     return btn;
   }
 
-  async function handleCancelTask() {
-    if (!state.activeTask?.id) return;
-    dom.btnCancelTask.disabled = true;
+  async function changeQueuedTask(task, cancel) {
+    if (state.queueActions.has(task.id)) return;
+    state.queueActions.add(task.id);
+    renderQueue();
     try {
-      const task = await apiJson(`/api/tasks/${encodeURIComponent(state.activeTask.id)}/cancel`, {
-        method: 'POST',
-      });
-      setActiveTask(task);
-      stopPolling();
-      stopElapsedTimer();
-      showToast('已取消当前生成任务');
-    } catch (err) {
-      dom.btnCancelTask.disabled = false;
-      showToast(err.message || '取消任务失败');
-    }
-  }
-
-  async function handleResumeTask(taskId) {
-    try {
-      const isResynthesize = Boolean(state.activeTask?.id === taskId && state.activeTask?.targetPodcastId);
-      let ttsPayload;
-      if (isResynthesize && state.ttsSettingsOverrideTaskId !== taskId) {
-        ttsPayload = buildResynthesizeTtsPayload(state.activeTask);
-      } else {
-        ttsPayload = buildTtsPayload();
-        if (state.ttsSpeedOverrideTaskId !== taskId) {
-          delete ttsPayload.speechSpeed;
-        }
+      const options = { method: 'POST' };
+      if (!cancel) {
+        options.headers = { 'Content-Type': 'application/json' };
+        const tts = task.targetPodcastId && !state.ttsOverrides.has(task.id)
+          ? buildResynthesizeTtsPayload(task) : buildTtsPayload();
+        if (!task.targetPodcastId && !state.speedOverrides.has(task.id)) delete tts.speechSpeed;
+        options.body = JSON.stringify(task.targetPodcastId ? { tts } : { ...buildCredsPayload(), tts });
       }
-      const body = isResynthesize
-        ? { tts: ttsPayload }
-        : { ...buildCredsPayload(), tts: ttsPayload };
-      const task = await apiJson(`/api/tasks/${encodeURIComponent(taskId)}/resume`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      state.ttsSpeedOverrideTaskId = null;
-      state.ttsSettingsOverrideTaskId = null;
-      setActiveTask(task);
-      startPolling();
-      showToast('已从断点恢复生成');
+      const result = await apiJson(`/api/tasks/${encodeURIComponent(task.id)}/${cancel ? 'cancel' : 'resume'}`, options);
+      state.ttsOverrides.delete(task.id);
+      state.speedOverrides.delete(task.id);
+      acceptTask(result);
+      showToast(cancel ? '任务已取消' : result.status === 'queued' ? '已加入生成队列' : '已从断点恢复生成');
     } catch (err) {
       handleCredentialOrTaskError(err);
+      void pollCurrentTask();
+    } finally {
+      state.queueActions.delete(task.id);
+      renderQueue();
     }
   }
 
@@ -2005,6 +1984,7 @@
 
   function collectKnownClientSecrets() {
     const credentialKeys = [
+      state.llm?.apiKey,
       ...Array.from(state.llmProfiles.values(), profile => profile.apiKey),
       state.visionConfig?.apiKey,
       state.ttsConfig?.minimax?.apiKey,
@@ -2858,7 +2838,7 @@
 
   function updateScriptEditAvailability() {
     const hasSentences = Boolean(state.currentPodcast?.sentences?.length);
-    const busy = hasActiveRunningTask() || state.scriptEdit.submitting;
+    const busy = state.scriptEdit.submitting;
     if (dom.btnEditScript) {
       dom.btnEditScript.disabled = !hasSentences || busy;
       const label = dom.btnEditScript.querySelector('span');
@@ -2939,7 +2919,7 @@
   function updateScriptEditorToolbar() {
     if (!dom.scriptEditorBar || !state.scriptEdit.active) return;
     const stats = computeScriptEditStats();
-    const busy = hasActiveRunningTask() || state.scriptEdit.submitting;
+    const busy = state.scriptEdit.submitting;
 
     dom.scriptEditorStatus.className = 'script-editor-status';
     if (stats.emptyCount > 0) {
@@ -3109,10 +3089,6 @@
   function enterScriptEditMode() {
     const podcast = state.currentPodcast;
     if (!podcast?.id || !Array.isArray(podcast.sentences) || !podcast.sentences.length) return;
-    if (hasActiveRunningTask()) {
-      showToast('当前已有任务正在生成，请等待完成或先取消');
-      return;
-    }
     if (state.scriptEdit.active && state.scriptEdit.podcastId === podcast.id) return;
 
     const original = podcast.sentences.map((s, idx) => normalizeEditableLine(s, idx));
@@ -3188,10 +3164,6 @@
     if (!state.scriptEdit.active || state.scriptEdit.submitting) return;
     const podcast = state.currentPodcast;
     if (!podcast?.id || state.scriptEdit.podcastId !== podcast.id) return;
-    if (hasActiveRunningTask()) {
-      showToast('当前已有任务正在生成，请等待完成或先取消');
-      return;
-    }
 
     const stats = computeScriptEditStats();
     if (!stats.hasChanges || stats.emptyCount > 0 || stats.overlongCount > 0 || stats.totalCount === 0) {
@@ -3220,16 +3192,8 @@
       });
 
       exitScriptEditMode({ rerender: true });
-      state.ttsSpeedOverrideTaskId = null;
-      state.ttsSettingsOverrideTaskId = null;
-      setActiveTask(task);
-      if (window.innerWidth <= 900) {
-        dom.progressSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      }
-      startPolling();
-      showToast(stats.reusedCount > 0
-        ? `已开始微调重合成（预计 ${stats.reusedCount} 句将复用缓存）`
-        : '已开始重新合成播客音频');
+      acceptTask(task);
+      showToast(task.status === 'queued' ? '已加入生成队列' : '已开始重新合成播客音频');
     } catch (err) {
       state.scriptEdit.submitting = false;
       updateScriptEditAvailability();
@@ -4379,6 +4343,7 @@
   }
 
   function openSettingsModal(initialTab = 'llm', { expandVision = false } = {}) {
+    state.modalTtsSpeedChanged = false;
     state.llmDrafts = new Map(state.llmProfiles);
     showLlmProfile(state.llm.baseURL);
 
@@ -4412,7 +4377,6 @@
     hydrateTtsControlsFromCatalog();
     selectVolcAuthModeInModal(state.ttsConfig.volcengine.authMode);
     selectTtsProviderInModal(resolveEffectiveTtsProviderId());
-    state.modalTtsSpeedChanged = false;
     selectTtsSpeedInModal(state.ttsConfig.speechSpeed || 'relaxed');
     if (dom.settingAutoCheckUpdates) {
       dom.settingAutoCheckUpdates.checked = isAutoUpdateCheckEnabled();
@@ -4517,17 +4481,14 @@
     };
     state.modalVisionKeyEndpoint = visionApiKey ? normalizeEndpointForBinding(visionBaseURL) : '';
     state.ttsConfig = tts;
-    if (!state.activeTask?.id) {
-      state.ttsSpeedOverrideTaskId = null;
-      state.ttsSettingsOverrideTaskId = null;
-    } else {
-      state.ttsSettingsOverrideTaskId = state.activeTask.id;
-      if (state.modalTtsSpeedChanged) {
-        state.ttsSpeedOverrideTaskId = state.activeTask.id;
+
+    for (const task of state.tasks) {
+      if (task.status === 'failed' || task.status === 'cancelled') {
+        state.ttsOverrides.add(task.id);
+        if (state.modalTtsSpeedChanged) state.speedOverrides.add(task.id);
       }
     }
     state.modalTtsSpeedChanged = false;
-
     saveVisionConfigToStorage();
     saveTtsConfigToStorage();
 
@@ -5550,6 +5511,7 @@
     window.addEventListener('resize', () => positionTabIndicator(true));
 
     dom.inputUrl.addEventListener('input', () => {
+      updateGenerateControls();
       if (state.input.mode !== 'url') {
         window.InputSource.setMode(state.input, 'url');
       }
@@ -5558,9 +5520,9 @@
     });
 
     dom.inputUrl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
         e.preventDefault();
-        handleFetchUrl();
+        if (parseUrlLines(dom.inputUrl.value).length < 2) handleFetchUrl();
       }
     });
 
@@ -5673,7 +5635,12 @@
     });
 
     dom.btnStartGenerate.addEventListener('click', handleStartGenerate);
-    dom.btnCancelTask.addEventListener('click', handleCancelTask);
+    dom.btnBatchGenerate.addEventListener('click', handleStartGenerate);
+    dom.batchStyle.addEventListener('change', () => {
+      state.podcastStyle = normalizePodcastStyleClient(dom.batchStyle.value);
+      writeStorage(STORAGE_KEYS.podcastStyle, state.podcastStyle);
+      updatePodcastStyleUI();
+    });
 
     dom.btnRefreshHistory.addEventListener('click', async () => {
       dom.btnRefreshHistory.classList.remove('is-spinning');
@@ -5914,7 +5881,8 @@
 
     window.addEventListener('pagehide', (e) => {
       stopPolling();
-      stopElapsedTimer();
+      state.pageHidden = true;
+      state.queueRevision++;
       cancelScheduledSubtitleScroll();
       if (state.mobileMiniRaf) {
         window.cancelAnimationFrame(state.mobileMiniRaf);
@@ -5947,10 +5915,8 @@
     window.addEventListener('pageshow', (e) => {
       if (!e.persisted) return;
       updateMobileMiniVisibility();
-      if (hasActiveRunningTask()) {
-        startPolling();
-        pollCurrentTask();
-      }
+      state.pageHidden = false;
+      void pollCurrentTask();
     });
 
     dom.btnSettings.addEventListener('click', () => openSettingsModal('llm'));
@@ -6254,27 +6220,6 @@
     updateApiKeyStatus();
   }
 
-  async function restoreActiveTaskIfAny() {
-    const savedId = readStorage(STORAGE_KEYS.activeTaskId);
-    if (!savedId) return;
-    try {
-      const task = await apiJson(`/api/tasks/${encodeURIComponent(savedId)}`);
-      if (task.status === 'completed') {
-        writeStorage(STORAGE_KEYS.activeTaskId, '');
-        if (task.podcast && !state.currentPodcast) {
-          loadPodcast(task.podcast, { autoplay: false });
-        }
-        return;
-      }
-      setActiveTask(task);
-      if (['queued', 'running'].includes(task.status)) {
-        startPolling();
-      }
-    } catch {
-      writeStorage(STORAGE_KEYS.activeTaskId, '');
-    }
-  }
-
   async function bootstrap() {
     await restoreLlmProfiles();
     state.audioEngine = window.PodcastAudioEngine?.createAudioEngine(dom.mainAudio, {
@@ -6290,8 +6235,7 @@
     bindEvents();
     positionTabIndicator(true);
 
-    await Promise.all([loadTtsProviders(), loadHistoryList(), refreshLanCompanionStatus({ silent: true })]);
-    await restoreActiveTaskIfAny();
+    await Promise.all([pollCurrentTask(), loadTtsProviders(), loadHistoryList(), refreshLanCompanionStatus({ silent: true })]);
 
     if (!state.currentPodcast && state.historyItems.length > 0) {
       await handleSelectHistory(state.historyItems[0].id);
