@@ -336,6 +336,7 @@
     pageHidden: false,
     submittingDraft: false,
     queueActions: new Set(),
+    resumeUrlFields: new Map(),
     queueViewKey: '',
     pollTimer: null,
     pollInFlight: false,
@@ -400,8 +401,7 @@
     userScrollingSubtitlesUntil: 0,
     scriptEdit: {
       active: false,
-      podcastId: null,
-      baseVersion: null,
+      podcast: null,
       original: [],
       draft: [],
       submitting: false,
@@ -1770,10 +1770,12 @@
     if (running) renderTaskProgress(running);
     updateGenerateControls();
     const key = JSON.stringify(rows.map(t => [t.id, t.status, t.queuePosition, t.input?.title, t.input?.url,
-      t.podcastTitle, t.podcastStyle, t.error, t.hasScript, state.queueActions.has(t.id)]));
+      t.podcastTitle, t.podcastStyle, t.error, t.hasScript, t.input?.requiresSourceUrl, state.queueActions.has(t.id)]));
     if (state.queueViewKey === key) return;
     state.queueViewKey = key;
     dom.queuePanel.classList.toggle('hidden', !rows.length);
+    const previousFields = state.resumeUrlFields;
+    state.resumeUrlFields = new Map();
     dom.queueList.replaceChildren(...rows.map(task => {
       const row = document.createElement('li');
       row.className = 'queue-row';
@@ -1795,8 +1797,19 @@
         body.appendChild(error);
       }
       const pending = task.status === 'running' || task.status === 'queued';
+      let sourceField;
+      if (!pending && task.input?.requiresSourceUrl) {
+        sourceField = previousFields.get(task.id) || document.createElement('input');
+        sourceField.type = 'url';
+        sourceField.autocomplete = 'off';
+        sourceField.className = 'queue-source-url';
+        sourceField.placeholder = '粘贴完整原链接后重新排队';
+        sourceField.setAttribute('aria-label', '续跑所需的完整原文章链接');
+        state.resumeUrlFields.set(task.id, sourceField);
+        body.appendChild(sourceField);
+      }
       const button = createActionBtn(pending ? '取消' : task.hasScript ? '断点继续' : '重新排队', 'btn btn-ghost btn-sm',
-        () => changeQueuedTask(task, pending));
+        () => changeQueuedTask(task, pending, sourceField));
       button.disabled = state.queueActions.has(task.id);
       row.append(body, button);
       return row;
@@ -1951,8 +1964,14 @@
     return btn;
   }
 
-  async function changeQueuedTask(task, cancel) {
+  async function changeQueuedTask(task, cancel, sourceField) {
     if (state.queueActions.has(task.id)) return;
+    const sourceUrl = sourceField?.value.trim();
+    if (sourceField && !parseUrlLines(sourceUrl)[0]?.valid) {
+      showToast('请先粘贴这篇文章的完整原链接');
+      sourceField.focus();
+      return;
+    }
     state.queueActions.add(task.id);
     renderQueue();
     try {
@@ -1962,7 +1981,7 @@
         const tts = task.targetPodcastId && !state.ttsOverrides.has(task.id)
           ? buildResynthesizeTtsPayload(task) : buildTtsPayload();
         if (!task.targetPodcastId && !state.speedOverrides.has(task.id)) delete tts.speechSpeed;
-        options.body = JSON.stringify(task.targetPodcastId ? { tts } : { ...buildCredsPayload(), tts });
+        options.body = JSON.stringify(task.targetPodcastId ? { tts } : { ...buildCredsPayload(), tts, ...(sourceUrl && { url: sourceUrl }) });
       }
       const result = await apiJson(`/api/tasks/${encodeURIComponent(task.id)}/${cancel ? 'cancel' : 'resume'}`, options);
       state.ttsOverrides.delete(task.id);
@@ -2838,7 +2857,7 @@
 
   function updateScriptEditAvailability() {
     const hasSentences = Boolean(state.currentPodcast?.sentences?.length);
-    const busy = state.scriptEdit.submitting;
+    const busy = state.scriptEdit.submitting || state.scriptEdit.opening;
     if (dom.btnEditScript) {
       dom.btnEditScript.disabled = !hasSentences || busy;
       const label = dom.btnEditScript.querySelector('span');
@@ -3086,16 +3105,27 @@
     updateScriptEditorToolbar();
   }
 
-  function enterScriptEditMode() {
-    const podcast = state.currentPodcast;
-    if (!podcast?.id || !Array.isArray(podcast.sentences) || !podcast.sentences.length) return;
-    if (state.scriptEdit.active && state.scriptEdit.podcastId === podcast.id) return;
-
-    const original = podcast.sentences.map((s, idx) => normalizeEditableLine(s, idx));
+  async function enterScriptEditMode() {
+    const playerPodcast = state.currentPodcast;
+    const editor = state.scriptEdit;
+    if (!playerPodcast?.id || editor.active || editor.opening) return;
+    editor.opening = true;
+    updateScriptEditAvailability();
+    let podcast;
+    try {
+      podcast = await apiJson(`/api/podcasts/${encodeURIComponent(playerPodcast.id)}`);
+    } catch (error) {
+      if (state.scriptEdit === editor) handleCredentialOrTaskError(error);
+      return;
+    } finally {
+      editor.opening = false;
+      updateScriptEditAvailability();
+    }
+    if (state.scriptEdit !== editor || state.currentPodcast !== playerPodcast || !podcast.sentences?.length) return;
+    const original = podcast.sentences.map(normalizeEditableLine);
     state.scriptEdit = {
       active: true,
-      podcastId: podcast.id,
-      baseVersion: typeof podcast.audioVersion === 'string' ? podcast.audioVersion : null,
+      podcast,
       original,
       draft: original.map((item) => ({ ...item })),
       submitting: false,
@@ -3110,8 +3140,7 @@
     const wasActive = state.scriptEdit.active;
     state.scriptEdit = {
       active: false,
-      podcastId: null,
-      baseVersion: null,
+      podcast: null,
       original: [],
       draft: [],
       submitting: false,
@@ -3161,9 +3190,10 @@
   }
 
   async function handleResynthesizeScript() {
-    if (!state.scriptEdit.active || state.scriptEdit.submitting) return;
-    const podcast = state.currentPodcast;
-    if (!podcast?.id || state.scriptEdit.podcastId !== podcast.id) return;
+    const editor = state.scriptEdit;
+    if (!editor.active || editor.submitting) return;
+    const podcast = editor.podcast;
+    if (state.currentPodcast?.id !== podcast.id) return;
 
     const stats = computeScriptEditStats();
     if (!stats.hasChanges || stats.emptyCount > 0 || stats.overlongCount > 0 || stats.totalCount === 0) {
@@ -3185,21 +3215,23 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          baseVersion: state.scriptEdit.baseVersion,
+          baseVersion: podcast.audioVersion ?? null,
           dialogue,
           tts: buildResynthesizeTtsPayload(podcast),
         }),
       });
 
-      exitScriptEditMode({ rerender: true });
+      if (state.scriptEdit === editor) exitScriptEditMode({ rerender: true });
       acceptTask(task);
       showToast(task.status === 'queued' ? '已加入生成队列' : '已开始重新合成播客音频');
     } catch (err) {
-      state.scriptEdit.submitting = false;
+      if (state.scriptEdit !== editor) return;
+      editor.submitting = false;
       updateScriptEditAvailability();
-      handleCredentialOrTaskError(err);
-      if (err.status === 409 && err.code === 'PODCAST_VERSION_CONFLICT') {
-        handleSelectHistory(podcast.id);
+      if (err.code === 'PODCAST_VERSION_CONFLICT') {
+        showToast('这期剧本已有新版本，当前修改已保留。请复制要保留的台词，退出微调后重新打开最新剧本。');
+      } else {
+        handleCredentialOrTaskError(err);
       }
     }
   }
@@ -5682,7 +5714,7 @@
         if (state.scriptEdit.active) {
           exitScriptEditMode({ rerender: true });
         } else {
-          enterScriptEditMode();
+          return enterScriptEditMode();
         }
       });
     }

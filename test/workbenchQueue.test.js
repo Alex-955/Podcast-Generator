@@ -177,6 +177,88 @@ test('单链接仍先解析、推荐风格并预览，满额时保留预览以�
   assert.ok(!page.id('confirmCard').classList.contains('hidden'));
 });
 
+test('带参数文章在抓取前中断，队列项接受新链接并保留工作台草稿', async () => {
+  const article = { ...queued('article', null), status: 'failed', input: { url: 'https://article.example/story', requiresSourceUrl: true } };
+  const items = [article];
+  let body;
+  const page = await openWorkbench(items, (_url, data) => {
+    body = data;
+    items[0] = { ...article, status: 'running' };
+    return items[0];
+  });
+  const draft = page.id('inputUrl');
+  draft.value = 'https://next.example';
+  const row = page.id('queueList').children[0];
+  const field = row.children[0].children.at(-1);
+  await row.children[1].fire('click');
+  assert.equal(body, undefined);
+  field.value = 'https://article.example/story?sig=fresh-fixture';
+  await row.children[1].fire('click');
+  assert.equal(body.url, field.value);
+  assert.ok(body.tts);
+  assert.equal(draft.value, 'https://next.example');
+});
+
+test('连续微调读取最新剧本与音色，版本冲突保留草稿与播放位置', async () => {
+  const items = [];
+  let version = 'first';
+  const posts = [];
+  const page = await openWorkbench(items, (_url, body) => {
+    posts.push(body);
+    if (posts.length > 1) throw Object.assign(new Error('剧本有更新'), { status: 409, code: 'PODCAST_VERSION_CONFLICT' });
+    const task = { ...queued('edit-1', 1), targetPodcastId: 'episode' };
+    items.push(task);
+    return task;
+  }, { read(url) {
+    if (url === '/api/podcasts') return { items: [{ id: 'episode', podcastTitle: '离线播客' }] };
+    if (url === '/api/podcasts/episode') return { id: 'episode', audioVersion: version,
+      podcastTitle: '离线播客', ttsProvider: 'edge', speechSpeed: version === 'first' ? 'relaxed' : 'standard',
+      fullAudioUrl: '/podcasts/episode/audio.mp3?v=' + version, totalDuration: 90,
+      sentences: [{ speaker: '阿泽', text: '台词 ' + version, startTime: 0, endTime: 90 }] };
+  } });
+  const player = page.id('mainAudioPlayer');
+  const playingUrl = player.src;
+  player.currentTime = 42;
+  player.paused = false;
+  let loads = 0;
+  player.load = () => { loads++; player.currentTime = 0; player.paused = true; };
+  const subtitles = page.id('subtitlesList');
+  async function edit(text) {
+    await page.id('btnEditScript').fire('click');
+    const row = subtitles.children.at(-1).children[0];
+    const field = row.children[1];
+    assert.equal(field.value, '台词 ' + version);
+    subtitles.contains = node => row.children.includes(node);
+    field.closest = selector => selector === '.subtitle-item' ? row : field;
+    field.value = text;
+    await subtitles.fire('input', field);
+    return field;
+  }
+  await edit('第一轮修改');
+  await page.id('btnResynthesizeScript').fire('click');
+  assert.equal(posts[0].baseVersion, 'first');
+  version = 'second';
+  items[0].status = 'completed';
+  await flush();
+  await page.tick();
+  const field = await edit('第二轮草稿');
+  version = 'third';
+  await page.id('btnResynthesizeScript').fire('click');
+  assert.equal(posts[1].baseVersion, 'second');
+  assert.equal(posts[1].tts.speechSpeed, 'standard');
+  assert.equal(posts[1].dialogue[0].text, '第二轮草稿');
+  assert.equal(field.value, '第二轮草稿');
+  assert.ok(!page.id('scriptEditorBar').classList.contains('hidden'));
+  assert.equal(page.id('btnResynthesizeScript').disabled, false);
+  assert.match(page.id('toastStack').children.at(-1).textContent, /当前修改已保留/);
+  assert.equal(loads, 0);
+  assert.equal(player.currentTime, 42);
+  assert.equal(player.paused, false);
+  assert.equal(player.src, playingUrl);
+  await page.id('btnCancelScriptEdit').fire('click');
+  await edit('基于最新版继续');
+});
+
 test('排队恢复使用本机凭据，任务列表只显示域名并遮盖错误中回显的凭据', async () => {
   const apiKey = 'fixture-voice-credential';
   const tts = { provider: 'minimax', minimax: { apiKey } };

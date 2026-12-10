@@ -1120,7 +1120,7 @@ test('历史列表、详情、字幕及任务 DTO 统一遮盖旧记录的顶层
   assert.equal(Object.hasOwn(sentence, 'audioUrl'), false);
   for (const key of ['index', 'startTime', 'endTime', 'duration']) assert.equal(sentence[key], undefined);
   assert.deepEqual(normal, { index: 1, speaker: '小晓', text: '下一句', emotion: undefined, startTime: 0, endTime: 1.5, duration: 1.5 });
-  assert.deepEqual(task.input, { mode: 'url', url: 'https://article.example/story?ref=***',
+  assert.deepEqual(task.input, { mode: 'url', url: 'https://article.example/story',
     title: masked, contentLength: undefined, sourceTruncated: true });
   assert.deepEqual(task.progress, { stageIndex: 3, totalStages: undefined, completedSegments: 1,
     totalSegments: undefined, cachedSegments: undefined, stageLabel: masked, message: masked, currentSpeaker: '***', stageStartedAt: null });
@@ -1129,20 +1129,68 @@ test('历史列表、详情、字幕及任务 DTO 统一遮盖旧记录的顶层
   assert.equal(task.updatedAt, safeDate);
 });
 
-test('任务 DTO 遮盖文章签名参数，重启后抓取仍使用原文章链接', async t => {
-  const url = 'https://article.example/story?token=offline-article-signature';
+test('排队时签名只存在内存，抓取中断后补交原链接，已有正文可直接续跑', async t => {
+  const address = 'https://article.example/story';
+  const credentials = { apiKey, baseURL: payload.baseURL };
+  const privatePart = 'offline-article-signature';
+  const original = address + '?opaque=' + privatePart + '#private-fragment';
+  const renewed = address + '?sig=renewed-signature';
   const urls = [];
-  const { manager, config } = setup(t, { extractor(input) {
-    urls.push(input.url);
-    throw new Error('模拟抓取中断');
-  } });
-  const task = manager.createTask({ ...payload, mode: 'url', url });
-  assert.equal(task.input.url, 'https://article.example/story?token=***');
+  const { manager, config } = setup(t, {
+    extractor({ url }) {
+      urls.push(url);
+      if (url === original) throw new Error('抓取失败 ' + privatePart);
+      return { title: '离线文章', content: '正文已安全保存' };
+    },
+    scriptGenerator() { throw new Error('剧本阶段中断'); },
+  });
+  manager.createTask(payload);
+  const task = manager.createTask({ ...credentials, mode: 'url', url: original });
+  const file = path.join(config.tasksDir, task.id + '.json');
+  const privateData = /offline-article-signature|private-fragment|renewed-signature/;
+  function check(currentManager) {
+    for (const record of [task, currentManager.getTask(task.id), currentManager.listTasks()]) {
+      assert.doesNotMatch(JSON.stringify(record), privateData);
+    }
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), privateData);
+  }
+  assert.equal(task.queuePosition, 1);
+  assert.equal(task.input.url, address);
+  assert.equal(task.input.requiresSourceUrl, true);
+  check(manager);
   await waitFor(() => manager.getTask(task.id), current => current.status === 'failed');
+  check(manager);
   const reopened = createTaskManager(config);
-  assert.equal(reopened.resumeTask(task.id, { apiKey, baseURL: payload.baseURL }).input.url, task.input.url);
-  await waitFor(() => reopened.getTask(task.id), current => current.status === 'failed');
-  assert.deepEqual(urls, [url, url]);
+  assert.throws(() => reopened.resumeTask(task.id, credentials), /完整原文章链接/);
+  assert.throws(() => reopened.resumeTask(task.id, { ...credentials, url: address }), /同一篇文章/);
+  assert.throws(() => reopened.resumeTask(task.id, { ...credentials, url: 'http://localhost/path?sig=x' }), { statusCode: 400 });
+  reopened.resumeTask(task.id, { ...credentials, url: renewed });
+  const failed = await waitFor(() => reopened.getTask(task.id), current => current.status === 'failed');
+  assert.equal(failed.stage, 'script');
+  assert.ok(!failed.input.requiresSourceUrl);
+  check(reopened);
+  const afterExtraction = createTaskManager(config);
+  afterExtraction.resumeTask(task.id, credentials);
+  await waitFor(() => afterExtraction.getTask(task.id), current => current.status === 'failed');
+  assert.deepEqual(urls, [original, renewed]);
+});
+
+test('旧签名链接检查点启动时就地脱敏，保留时间和补交原链接的状态', async t => {
+  const { manager, config } = setup(t, { extractor() { throw new Error('离线中断'); } });
+  const address = 'https://article.example/story';
+  const { id } = manager.createTask({ ...payload, mode: 'url', url: address });
+  await waitFor(() => manager.getTask(id), task => task.status === 'failed');
+  const file = path.join(config.tasksDir, id + '.json');
+  const legacy = JSON.parse(fs.readFileSync(file));
+  legacy.input.url = address + '?X-Amz-Signature=fixture-old-signature';
+  legacy.error.message = '旧错误 ' + legacy.input.url;
+  fs.writeFileSync(file, JSON.stringify(legacy));
+  const reopened = createTaskManager(config);
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /fixture-old-signature/);
+  const [item] = reopened.listTasks().items;
+  assert.equal(item.updatedAt, legacy.updatedAt);
+  assert.equal(item.input.url, address);
+  assert.equal(item.input.requiresSourceUrl, true);
 });
 
 test('删除跳过播客目录和任务文件位置的符号链接，只清除真实目标', t => {

@@ -120,6 +120,18 @@ function resolveSourceType({ mode, sourceType }) {
   throw new InputError('来源类型仅支持 url、text 或 image');
 }
 
+// Article parameters can grant access even when their names do not look like credentials.
+function privateArticleLink(raw) {
+  if (typeof raw !== 'string' || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (!url.search && !url.hash && !url.username && !url.password) return null;
+  const sensitive = [raw, url.search, url.hash.slice(1), url.username, url.password];
+  for (const [name, value] of url.searchParams) {
+    if (/sig|token|secret|key|credential|auth|^sn$/i.test(name)) sensitive.push(value, encodeURIComponent(value));
+  }
+  return { address: url.origin + url.pathname, sensitive: sensitive.filter(Boolean) };
+}
+
 function getInput(payload) {
   if (payload.mode === 'url') {
     if (typeof payload.url !== 'string') throw new InputError('请输入文章链接');
@@ -128,7 +140,9 @@ function getInput(payload) {
     if (!URL.canParse(url)) throw new InputError('文章链接格式不正确');
     const { username, password } = new URL(url);
     if (username || password) throw new InputError('请使用不带登录凭据的文章链接');
-    return { input: { mode: 'url', url, title: '', contentLength: 0, sourceTruncated: false }, sourceContent: '' };
+    const privateLink = privateArticleLink(url);
+    return { input: { mode: 'url', url: privateLink?.address ?? url, ...(privateLink && { requiresSourceUrl: true }),
+      title: '', contentLength: 0, sourceTruncated: false }, sourceContent: '' };
   }
   if (payload.mode !== 'text') throw new InputError('mode 必须是 url 或 text');
   assertNotRawUrl(payload.content);
@@ -386,15 +400,11 @@ function createTaskManager({
     return { provider, adapterOptions, secrets, settings, changed, scopeHash, accountHash, rate: resolveSpeechRate(provider.id, speechSpeed) };
   }
 
-  function save(task, publishedPodcast) {
-    task.updatedAt = now();
+  function save(task, publishedPodcast, { preserveTime = false } = {}) {
+    if (!preserveTime) task.updatedAt = now();
     const sensitive = metadataSecrets(task, storedSecrets);
-    const dto = toDTO(task, { sensitive, publishedPodcast });
-    const { mode, url } = task.input;
-    const input = { ...dto.input, mode };
-    // Restarting the extractor requires the original article URL, including any article signature.
-    if (mode === 'url' && typeof url === 'string' && /^https?:\/\//i.test(url) && !containsSecrets(sensitive, url)) input.url = url;
-    const record = { ...dto, input, ...(task.targetPodcastId && { mode: 'resynthesize', baseVersion: task.baseVersion }),
+    const dto = toDTO(task, { sensitive, publishedPodcast, summary: preserveTime });
+    const record = { ...dto, ...(task.targetPodcastId && { mode: 'resynthesize', baseVersion: task.baseVersion }),
       ttsScopeHash: task.ttsScopeHash, ttsAccountHash: task.ttsAccountHash, sourceContent: task.sourceContent,
       script: task.script, ...(task.clearPending && { clearPending: true }) };
     atomicWrite(path.join(tasksDir, task.id + '.json'), JSON.stringify(record));
@@ -429,6 +439,22 @@ function createTaskManager({
     const legacyStyle = task.script ? 'dialogue' : 'deep_dive';
     task.podcastStyle = normalizePodcastStyle(task.podcastStyle === undefined ? legacyStyle : task.podcastStyle);
     if (!SOURCE_TYPES.has(task.sourceType)) task.sourceType = task.targetPodcastId ? null : inferSourceType(task.input.mode);
+    // Older checkpoints kept the full fetch URL. Migrate those without changing archive order.
+    const legacyLink = task.input.mode === 'url' && privateArticleLink(task.input.url);
+    if (legacyLink) {
+      const sensitive = metadataSecrets(task, [...storedSecrets, ...legacyLink.sensitive]);
+      task.input.url = legacyLink.address;
+      if (!task.sourceContent && !task.script) task.input.requiresSourceUrl = true;
+      task.input.title = redactScriptField(task.input.title, sensitive);
+      task.sourceContent = redactScriptField(task.sourceContent, sensitive);
+      if (task.error) task.error.message = redactScriptField(task.error.message, sensitive);
+      task.progress.message = redactScriptField(task.progress.message, sensitive);
+      if (sanitizeTaskScript(task, sensitive)) task.clearPending = true;
+      if (startup) {
+        try { save(task, undefined, { preserveTime: true }); }
+        catch { console.warn('旧任务链接已从响应中脱敏，但暂时无法更新检查点'); }
+      }
+    }
     if (isPending(task) && !scheduledTasks().some(item => item.id === id)) {
       task.status = 'failed';
       task.error = {
@@ -566,6 +592,7 @@ function createTaskManager({
       ...publicTtsSummary(task, sensitive),
       input: {
         mode: redactScriptField(input.mode, sensitive), url: redactScriptField(input.url, sensitive),
+        ...(input.requiresSourceUrl && !task.sourceContent && !script && { requiresSourceUrl: true }),
         title: redactScriptField(input.title, sensitive), contentLength: finiteNumber(input.contentLength),
         sourceTruncated: Boolean(input.sourceTruncated),
       },
@@ -678,7 +705,7 @@ function createTaskManager({
     };
   }
 
-  async function runPipeline(task, creds, speech, signal) {
+  async function runPipeline(task, creds, speech, signal, articleUrl) {
     const workDir = workingDirectory(task);
     const podcastId = task.targetPodcastId || task.id;
     const scriptSecrets = [...speech.secrets, creds.baseURL, ...[workDir, cacheDir, tasksDir].map(filterSensitivePath)].filter(Boolean);
@@ -700,9 +727,17 @@ function createTaskManager({
       }
       if (!task.sourceContent && !task.script) {
         enter('extract');
-        const article = await extractor({ url: task.input.url }, { signal });
+        const url = articleUrl ?? task.input.url;
+        const privateLink = privateArticleLink(url);
+        let article;
+        try {
+          article = await extractor({ url }, { signal });
+        } catch (error) {
+          if (!privateLink || signal.aborted || error.name === 'AbortError') throw error;
+          throw new Error('文章抓取失败，请确认原链接仍然有效后重试');
+        }
         signal.throwIfAborted();
-        if (containsSecrets(speech.secrets, article.title, article.content)) {
+        if (containsSecrets([...speech.secrets, ...(privateLink?.sensitive || [])], article.title, article.content)) {
           throw new Error('抓取内容包含敏感凭据，已拦截并中止保存');
         }
         const source = validateScriptRequest(article);
@@ -812,7 +847,7 @@ function createTaskManager({
   async function drainQueue(entry) {
     while (entry) {
       try {
-        await runPipeline(entry.task, entry.creds, entry.speech, active.controller.signal);
+        await runPipeline(entry.task, entry.creds, entry.speech, active.controller.signal, entry.articleUrl);
       } catch {
         console.error('任务状态写入失败，请检查数据目录');
       }
@@ -821,12 +856,12 @@ function createTaskManager({
     }
   }
 
-  function schedule(task, creds, speech) {
+  function schedule(task, creds, speech, articleUrl) {
     task.status = active ? 'queued' : 'running';
     task.error = null;
     task.progress.message = active ? '排队中，等待前面的任务完成' : STAGES[task.stage][1];
     save(task);
-    const entry = { task, creds, speech };
+    const entry = { task, creds, speech, articleUrl };
     if (active) queue.push(entry);
     else {
       active = claimSlot(entry);
@@ -851,7 +886,7 @@ function createTaskManager({
       progress: { ...stageProgress('extract'), completedSegments: 0, totalSegments: 0, cachedSegments: 0 },
       createdAt: now(), podcastId: null,
     };
-    return schedule(task, creds, speech);
+    return schedule(task, creds, speech, task.input.requiresSourceUrl ? payload.url.trim() : undefined);
   }
 
   function resynthesizePodcast(podcastId, payload = {}) {
@@ -918,6 +953,13 @@ function createTaskManager({
     }
     assertCapacity();
     const needsScript = !task.script || styleChanged;
+    let articleUrl;
+    if (needsScript && !task.sourceContent && task.input.requiresSourceUrl) {
+      if (!payload.url) throw new InputError('请重新粘贴含访问参数的完整原文章链接后再继续');
+      const { input } = getInput({ mode: 'url', url: payload.url });
+      if (!input.requiresSourceUrl || input.url !== task.input.url) throw new InputError('请输入同一篇文章的完整原链接');
+      articleUrl = payload.url.trim();
+    }
     if (styleChanged && !validTaskRecord({ ...task, script: null }, id)) {
       throw new InputError('任务缺少可重新生成的原文，无法切换节目风格');
     }
@@ -938,7 +980,7 @@ function createTaskManager({
       if (!task.clearPending) clearAudio(workDir);
     }
     Object.assign(task, speech.settings, { ttsAccountHash: speech.accountHash, ttsScopeHash: speech.scopeHash, podcastStyle });
-    return schedule(task, creds, speech);
+    return schedule(task, creds, speech, articleUrl);
   }
 
   function shutdown({ timeoutMs = 5000 } = {}) {

@@ -1501,12 +1501,26 @@ test('任务列表仅返回脱敏摘要，队列满额、排队微调的局域�
   assert.equal((await api('tasks/' + edit.id + '/cancel', 200, {}, true)).data.status, 'cancelled');
   await api('tasks/' + edit.id + '/resume', 403, { tts });
   assert.equal((await api('tasks/' + edit.id + '/resume', 202, { tts }, true)).data.queuePosition, 1);
+  await api('tasks/' + active.id + '/cancel', 403, {});
+  await api('tasks/' + edit.id + '/cancel', 200, {}, true);
+  const privatePart = 'offline-article-access-value';
+  const { data: article } = await api('tasks', 202, { ...payload, mode: 'url', url: 'https://article.example/a?sig=' + privatePart });
+  assert.equal(article.status, 'queued');
+  for (const data of [article, (await api('tasks', 200)).data, (await api('tasks/' + article.id, 200)).data]) {
+    assert.ok(!JSON.stringify(data).includes(privatePart));
+  }
+  await api('tasks/' + article.id + '/cancel', 403, {});
+  assert.equal((await api('tasks/' + article.id, 200)).data.status, 'queued');
+  await api('tasks/' + article.id + '/cancel', 200, {}, true);
+  const source = { ...payload, url: 'https://article.example/a?sig=' + privatePart };
+  await api('tasks/' + article.id + '/resume', 403, source);
+  assert.equal((await api('tasks/' + article.id, 200)).data.status, 'cancelled');
+  assert.equal((await api('tasks/' + article.id + '/resume', 202, source, true)).data.queuePosition, 1);
 });
 
 test('局域网微调及其续跑、取消都验证管理令牌', async t => {
   const calls = [];
   const taskManager = {
-    isPodcastEdit: () => true,
     resynthesizePodcast: id => { calls.push(id); return { id: 'edit', targetPodcastId: id }; },
     resumeTask: id => { calls.push(id); return { id }; },
     cancelTask: id => { calls.push(id); return { id }; },

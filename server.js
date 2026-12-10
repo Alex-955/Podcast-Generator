@@ -123,11 +123,6 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     return res.status(403).json({ success: false, error: deletion ? '局域网客户端无权删除本地播客，请在本机操作或提供有效管理令牌' : '此操作需要有效管理令牌' });
   }
 
-  function authorizeTaskWrite(req, res, next) {
-    if (!isLoopbackRequest(req) && manager.isPodcastEdit(req.params.id)) return authorizePodcastWrite(req, res, next);
-    next();
-  }
-
   if (desktopSessionToken !== undefined) {
     if (!desktopSessionToken || typeof desktopSessionToken !== 'string') throw new Error('桌面会话令牌无效');
     const digest = tokenDigest(desktopSessionToken);
@@ -300,8 +295,8 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     res.set('Cache-Control', 'no-store').json({ success: true, data });
   });
   app.get('/api/tasks/:id', (req, res) => res.json({ success: true, data: manager.getTask(req.params.id) }));
-  app.post('/api/tasks/:id/cancel', authorizeTaskWrite, (req, res) => res.json({ success: true, data: manager.cancelTask(req.params.id) }));
-  app.post('/api/tasks/:id/resume', authorizeTaskWrite, (req, res) => res.status(202).json({
+  app.post('/api/tasks/:id/cancel', authorizePodcastWrite, (req, res) => res.json({ success: true, data: manager.cancelTask(req.params.id) }));
+  app.post('/api/tasks/:id/resume', authorizePodcastWrite, (req, res) => res.status(202).json({
     success: true, data: manager.resumeTask(req.params.id, req.body || {}),
   }));
   function requestSecrets(req) {
