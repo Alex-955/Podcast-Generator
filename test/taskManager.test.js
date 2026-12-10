@@ -455,7 +455,8 @@ test('url / text 四阶段、真实逐句进度、跨任务缓存与成品帧时
   });
   for (const mode of ['url', 'text']) {
     task = manager.createTask({ ...payload, mode, url: 'https://example.org/article' });
-    assert.equal(task.status, 'queued');
+    assert.equal(task.status, 'running');
+    assert.equal(task.queuePosition, null);
     const done = await waitFor(() => manager.getTask(task.id), x => x.status === 'completed');
     assert.equal(done.progress.stageIndex, 4);
     assert.equal(done.progress.completedSegments, 3);
@@ -505,7 +506,7 @@ test('第三句失败后跨重启续跑，仅合成第三句，无需凭据', as
   assert.equal(done.podcast.sentences.length, 3);
 });
 
-test('取消合成会关闭连接并释放单活锁，保留 cancelled 状态', async t => {
+test('取消合成会关闭连接并保留 cancelled 状态', async t => {
   let connected;
   const started = new Promise(resolve => { connected = resolve; });
   let count = 0;
@@ -513,7 +514,9 @@ test('取消合成会关闭连接并释放单活锁，保留 cancelled 状态', 
   const { manager, config } = setup(t, { ttsProvider: provider });
   const { id } = manager.createTask(payload);
   await started;
-  assert.throws(() => manager.createTask(payload), { statusCode: 409, code: 'TASK_ALREADY_RUNNING' });
+  const queued = manager.createTask(payload);
+  assert.equal(queued.queuePosition, 1);
+  assert.equal(manager.cancelTask(queued.id).status, 'cancelled');
   assert.equal(manager.cancelTask(id).status, 'cancelled');
   await waitFor(() => fs.readdirSync(path.join(config.podcastsDir, id)), files => !files.length);
   assert.equal(manager.getTask(id).status, 'cancelled');
@@ -540,6 +543,186 @@ test('重启将 queued / running 转为可恢复失败，保存的正文供重�
     restarted.resumeTask(id, { apiKey, baseURL: payload.baseURL });
     await waitFor(() => restarted.getTask(id), x => x.error?.message === '模拟错误');
   }
+});
+
+test('FIFO 在完成、失败和取消后逐条推进，移除队中任务立即更新位置', async t => {
+  const titles = ['第一篇', '失败篇', '跳过篇', '中止篇', '末篇'];
+  const gates = new Map(titles.map(title => [title, Promise.withResolvers()]));
+  const starts = [];
+  const { manager, config } = setup(t, {
+    ttsProvider: await localProvider(t),
+    scriptGenerator({ title }) {
+      starts.push(title);
+      return gates.get(title).promise;
+    },
+  });
+  const tasks = titles.map(title => manager.createTask({ ...payload, title }));
+  const [first, failed, skipped, cancelled, last] = tasks;
+  const positions = () => tasks.map(({ id }) => manager.getTask(id).queuePosition);
+  const listing = () => manager.listTasks().items;
+  assert.deepEqual(positions(), [null, 1, 2, 3, 4]);
+  assert.match(last.progress.message, /排队/);
+  assert.deepEqual(listing().map(t => t.id), tasks.map(t => t.id));
+  assert.equal(manager.cancelTask(skipped.id).error, null);
+  assert.deepEqual(positions(), [null, 1, null, 2, 3]);
+  const untilStarted = title => waitFor(() => starts.at(-1), last => last === title);
+  await untilStarted('第一篇');
+  gates.get('第一篇').resolve(script);
+
+  await untilStarted('失败篇');
+  assert.equal(manager.getTask(first.id).status, 'completed');
+  assert.equal(manager.getTask(failed.id).status, 'running');
+  assert.deepEqual(positions(), [null, null, null, 1, 2]);
+  gates.get('失败篇').reject(new Error('模拟单篇失败'));
+  await untilStarted('中止篇');
+  assert.equal(manager.getTask(failed.id).status, 'failed');
+  assert.equal(manager.cancelTask(cancelled.id).status, 'cancelled');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(manager.getTask(last.id).queuePosition, 1); // 旧调用还没有退出。
+  gates.get('中止篇').resolve(script);
+  await untilStarted('末篇');
+  assert.equal(manager.getTask(cancelled.id).status, 'cancelled');
+  gates.get('末篇').resolve(script);
+  await waitFor(() => manager.getTask(last.id), t => t.status === 'completed');
+
+  assert.deepEqual(starts, ['第一篇', '失败篇', '中止篇', '末篇']);
+  assert.equal(manager.getTask(skipped.id).status, 'cancelled');
+  assert.deepEqual(positions(), [null, null, null, null, null]);
+  assert.equal(listing().length, 5);
+  assert.deepEqual(manager.listTasks({ limit: 1 }).items.map(t => t.id), [last.id]);
+  await manager.shutdown();
+  assert.deepEqual(createTaskManager(config).listTasks().items.map(t => t.id).sort(), tasks.map(t => t.id).sort());
+});
+
+test('队列容量包含执行中的任务，满额拒绝创建和续跑且不改写检查点', async t => {
+  const { manager, config } = setup(t, { queueCapacity: 2, scriptGenerator: () => assert.fail('不应启动') });
+  const first = manager.createTask(payload);
+  const waiting = manager.createTask(payload);
+  const full = { statusCode: 409, code: 'QUEUE_FULL' };
+  assert.throws(() => manager.createTask(payload), full);
+  manager.cancelTask(waiting.id);
+  const replacement = manager.createTask(payload);
+  const checkpoint = path.join(config.tasksDir, waiting.id + '.json');
+  const bytes = fs.readFileSync(checkpoint);
+  assert.throws(() => manager.resumeTask(waiting.id, payload), full);
+  assert.deepEqual(fs.readFileSync(checkpoint), bytes);
+  assert.deepEqual(manager.listTasks().items.map(t => t.id), [first.id, replacement.id, waiting.id]);
+  await manager.shutdown();
+});
+
+test('默认可以同时接收 20 篇，第 21 篇被拒绝且没有多余的任务文件', async t => {
+  const { manager, config } = setup(t, { scriptGenerator: () => assert.fail('不应启动') });
+  const tasks = Array.from({ length: 20 }, () => manager.createTask(payload));
+  assert.equal(tasks[19].queuePosition, 19);
+  assert.equal(manager.listTasks().items.length, 20);
+  assert.throws(() => manager.createTask(payload), { statusCode: 409, code: 'QUEUE_FULL' });
+  assert.equal(fs.readdirSync(config.tasksDir).length, 20);
+  await manager.shutdown();
+});
+
+test('不同任务的续跑配置留在内存，关闭后排队和活动检查点均可恢复且不含凭据', async t => {
+  const old = { apiKey: 'opaque-old-llm', baseURL: 'https://old-model.example' };
+  const fresh = { apiKey: 'opaque-new-llm', baseURL: 'https://new-model.example' };
+  const voice = { provider: 'volcengine', appId: 'opaque-app-id', accessKey: 'opaque-access-key',
+    endpoint: 'https://offline-voice.example/tts' };
+  const privateValues = [...Object.values(old), ...Object.values(fresh), voice.appId, voice.accessKey, voice.endpoint];
+  const started = Promise.withResolvers();
+  const drain = Promise.withResolvers();
+  const llmCalls = [], voiceCalls = [];
+  const { manager, config, root } = setup(t, {
+    async scriptGenerator({ title, apiKey, signal }) {
+      llmCalls.push([title, apiKey]);
+      if (title === '先执行') { started.resolve(signal); return drain.promise; }
+      return script;
+    },
+    ttsSynthesizer(_lines, _dir, _mapping, { adapterOptions }) {
+      voiceCalls.push(adapterOptions);
+      throw new Error('离线语音中断 ' + adapterOptions.accessKey);
+    },
+  });
+  const first = manager.createTask({ ...payload, ...old, title: '先执行' });
+  const middle = manager.createTask({ ...payload, ...old, title: '排队一' });
+  manager.cancelTask(middle.id);
+  const last = manager.createTask({ ...payload, ...fresh, title: '排队二', tts: voice });
+  const resumed = manager.resumeTask(middle.id, { ...fresh, tts: voice });
+  assert.equal(resumed.queuePosition, 2);
+  assert.equal(resumed.error, null);
+  const readRecord = id => JSON.parse(fs.readFileSync(path.join(config.tasksDir, id + '.json')));
+  function assertPrivate(instance) {
+    for (const value of [instance.listTasks(), ...[first, middle, last].flatMap(({ id }) => [readRecord(id), instance.getTask(id)])]) {
+      noLeaks(value, root);
+      const json = JSON.stringify(value);
+      for (const secret of privateValues) assert.ok(!json.includes(secret));
+      assert.doesNotMatch(json, /"(?:creds|secrets|adapterOptions|accessKey|appId|endpoint)"/);
+    }
+  }
+  assertPrivate(manager);
+  const signal = await started.promise;
+  const closing = manager.shutdown();
+  assert.equal(signal.aborted, true);
+  for (const { id } of [first, middle, last]) {
+    const task = readRecord(id);
+    assert.equal(task.status, 'failed');
+    assert.equal(task.error.retryable, true);
+    assert.match(task.error.message, /服务已关闭/);
+    assert.equal(manager.getTask(id).queuePosition, null);
+  }
+  drain.resolve(script);
+  await closing;
+  assertPrivate(manager);
+  assert.deepEqual(llmCalls, [['先执行', old.apiKey]]);
+  assert.deepEqual(voiceCalls, []);
+
+  const restarted = createTaskManager(config);
+  restarted.resumeTask(last.id, { ...old, tts: voice });
+  assert.equal(restarted.resumeTask(middle.id, { ...fresh, tts: voice }).queuePosition, 1);
+  await waitFor(() => restarted.getTask(middle.id), t => t.status === 'failed');
+  assert.deepEqual(llmCalls.slice(1), [['排队二', old.apiKey], ['排队一', fresh.apiKey]]);
+  assert.deepEqual(voiceCalls.map(c => [c.appId, c.accessKey, c.endpoint]), Array(2).fill([voice.appId, voice.accessKey, voice.endpoint]));
+  assertPrivate(restarted);
+});
+
+test('排队中的微调锁定目标，等到执行前再次校验版本，过期时保留成品并继续队列', async t => {
+  const gate = Promise.withResolvers();
+  const ttsSynthesizer = t.mock.fn(() => { throw new Error('微调不应进入合成'); });
+  const started = [];
+  const { manager, config } = setup(t, { scriptGenerator({ title }) {
+    started.push(title);
+    if (title === '阻塞篇') return gate.promise;
+    throw new Error('离线停止');
+  }, ttsSynthesizer });
+  const target = 'original';
+  const targetDir = path.join(config.podcastsDir, target);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const audio = makeMp3(3);
+  const metaFile = path.join(targetDir, 'meta.json');
+  fs.writeFileSync(path.join(targetDir, 'full_podcast.mp3'), audio);
+  fs.writeFileSync(metaFile, JSON.stringify({ audioVersion: 'v1', sentences: [] }));
+  const edit = { baseVersion: 'v1', dialogue };
+  manager.createTask({ ...payload, title: '阻塞篇' });
+  assert.throws(() => manager.resynthesizePodcast(target, { ...edit, baseVersion: null }), { code: 'PODCAST_VERSION_CONFLICT' });
+  const old = manager.resynthesizePodcast(target, edit);
+  manager.cancelTask(old.id);
+  const waiting = manager.resynthesizePodcast(target, edit);
+  assert.equal(waiting.queuePosition, 1);
+  const conflict = { statusCode: 409, code: 'TASK_ALREADY_RUNNING' };
+  assert.throws(() => manager.resynthesizePodcast(target, edit), conflict);
+  assert.throws(() => manager.resumeTask(old.id), conflict);
+  for (const id of [target, waiting.id]) assert.throws(() => manager.deletePodcast(id), { statusCode: 409 });
+  const last = manager.createTask({ ...payload, title: '收尾篇' });
+  assert.throws(() => manager.deletePodcast(last.id), { statusCode: 409 });
+  const newer = JSON.stringify({ audioVersion: 'v2', podcastTitle: '更新后的成品', sentences: [] });
+  fs.writeFileSync(metaFile, newer);
+  gate.reject(new Error('离线停止'));
+  await waitFor(() => manager.getTask(last.id), task => task.status === 'failed');
+  assert.deepEqual(started, ['阻塞篇', '收尾篇']);
+  const stale = manager.getTask(waiting.id);
+  assert.equal(stale.status, 'failed');
+  assert.equal(stale.error.retryable, false);
+  assert.match(stale.error.message, /播客已更新/);
+  assert.equal(ttsSynthesizer.mock.callCount(), 0);
+  assert.deepEqual(fs.readFileSync(path.join(targetDir, 'full_podcast.mp3')), audio);
+  assert.equal(fs.readFileSync(metaFile, 'utf8'), newer);
 });
 
 test('启动扫描原样保留损坏记录，有可用剧本的 running 任务能续跑完成', async t => {
@@ -911,7 +1094,9 @@ test('历史列表、详情、字幕及任务 DTO 统一遮盖旧记录的顶层
   const detail = manager.getPodcast(id);
   const item = manager.listPodcasts().items[0];
   const task = manager.getTask(id);
-  for (const value of [detail, item, task]) {
+  const listed = createTaskManager(config).listTasks().items[0];
+  assert.deepEqual(listed, task);
+  for (const value of [detail, item, task, listed]) {
     assert.equal(value.podcastTitle, masked);
     assert.equal(value.summary, masked);
     for (const secret of secrets) assert.ok(!JSON.stringify(value).includes(secret));
@@ -1051,7 +1236,7 @@ test('即使成品根目录配置在缓存或任务树下，删除也保留对�
   }
 });
 
-test('活动任务按历史 podcastId 及同一目录的别名锁定成品', async t => {
+test('排队和执行中的任务按历史 podcastId 及同一目录的别名锁定成品', async t => {
   const { manager, config } = setup(t, { scriptGenerator({ signal }) {
     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
   } });
@@ -1064,11 +1249,18 @@ test('活动任务按历史 podcastId 及同一目录的别名锁定成品', asy
   fs.writeFileSync(path.join(dir, 'full_podcast.mp3'), makeMp3(2));
   fs.writeFileSync(path.join(dir, 'meta.json'), '{}');
   fs.writeFileSync(path.join(config.tasksDir, id + '.json'), JSON.stringify(record));
-  assert.equal(manager.resumeTask(id, payload).status, 'running');
+  const blocker = manager.createTask(payload);
+  const resumed = manager.resumeTask(id, payload);
+  assert.equal(resumed.status, 'queued');
+  assert.equal(resumed.queuePosition, 1);
   try {
     assert.throws(() => manager.deletePodcast(podcastId), { statusCode: 409 });
     const upper = podcastId.toUpperCase();
     const aliases = fs.existsSync(path.join(config.podcastsDir, upper));
+    assert.throws(() => manager.deletePodcast(upper), { statusCode: aliases ? 409 : 404 });
+    manager.cancelTask(blocker.id);
+    await waitFor(() => manager.getTask(id), task => task.status === 'running');
+    assert.throws(() => manager.deletePodcast(podcastId), { statusCode: 409 });
     assert.throws(() => manager.deletePodcast(upper), { statusCode: aliases ? 409 : 404 });
     assert.deepEqual(fs.readFileSync(path.join(dir, 'full_podcast.mp3')), makeMp3(2));
   } finally {
@@ -1103,8 +1295,12 @@ test('取消后立即续跑会等待旧调用退出，迟到的失败不能覆�
   const { id } = manager.createTask(payload);
   await waitFor(() => calls, n => n === 1);
   manager.cancelTask(id);
-  assert.equal(manager.resumeTask(id, { apiKey, baseURL: payload.baseURL }).status, 'running');
-  assert.throws(() => manager.createTask(payload), { code: 'TASK_ALREADY_RUNNING' });
+  const resumed = manager.resumeTask(id, { apiKey, baseURL: payload.baseURL });
+  assert.equal(resumed.status, 'queued');
+  assert.equal(resumed.queuePosition, 1);
+  assert.equal(resumed.error, null);
+  assert.deepEqual(manager.listTasks().items.map(t => t.id), [id]);
+  assert.throws(() => manager.resumeTask(id, payload), { statusCode: 409 });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 1);
   rejectOld(new Error('上一次运行的延迟错误'));

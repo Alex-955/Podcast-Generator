@@ -293,6 +293,12 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     return { title, content, length, truncated };
   }));
   app.post('/api/tasks', (req, res) => res.status(202).json({ success: true, data: manager.createTask(req.body || {}) }));
+  app.get('/api/tasks', (req, res) => {
+    const value = req.query.limit;
+    if (value !== undefined && (typeof value !== 'string' || !/^\d+$/.test(value))) throw new InputError('limit 必须为正整数');
+    const data = manager.listTasks({ limit: value === undefined ? undefined : Number(value) });
+    res.set('Cache-Control', 'no-store').json({ success: true, data });
+  });
   app.get('/api/tasks/:id', (req, res) => res.json({ success: true, data: manager.getTask(req.params.id) }));
   app.post('/api/tasks/:id/cancel', authorizeTaskWrite, (req, res) => res.json({ success: true, data: manager.cancelTask(req.params.id) }));
   app.post('/api/tasks/:id/resume', authorizeTaskWrite, (req, res) => res.status(202).json({
