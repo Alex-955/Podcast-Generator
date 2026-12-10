@@ -15,7 +15,7 @@ const SOURCE_FILES = Object.freeze([
   'src/services/collectionSuggester.js', 'src/services/connectionTests.js',
   'src/services/lanCompanion.js', 'src/services/qrSvg.js',
   'src/services/edgeTtsAdapter.js', 'src/services/extractor.js', 'src/services/httpTts.js',
-  'src/services/imageExtractor.js', 'src/services/instanceLock.js', 'src/services/llmCredentials.js',
+  'src/services/inboxStore.js', 'src/services/imageExtractor.js', 'src/services/instanceLock.js', 'src/services/llmCredentials.js',
   'src/services/llmModels.js', 'src/services/minimaxTtsProvider.js', 'src/services/mp3Utils.js',
   'src/services/podcastPublication.js', 'src/services/providerHttp.js', 'src/services/publicModel.js', 'src/services/scriptEngine.js',
   'src/services/speechNormalize.js', 'src/services/styleRecommender.js', 'src/services/taskManager.js',

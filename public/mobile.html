@@ -20,6 +20,7 @@
 
       <nav class="m-view-switch" role="tablist" aria-label="视图切换">
         <button type="button" id="mTabLibrary" class="m-view-tab is-active" role="tab" aria-selected="true" aria-controls="mViewLibrary">节目单</button>
+        <button type="button" id="mTabInbox" class="m-view-tab" role="tab" aria-selected="false" aria-controls="mViewInbox">投递文章</button>
         <button type="button" id="mTabPlayer" class="m-view-tab" role="tab" aria-selected="false" aria-controls="mViewPlayer">正在听</button>
       </nav>
     </header>
@@ -38,6 +39,42 @@
         <div id="mEpisodeList" class="m-episode-list" role="list"></div>
       </section>
     </main>
+
+    <section id="mViewInbox" class="m-main hidden" role="tabpanel" aria-labelledby="mTabInbox">
+      <form id="mInboxForm" class="m-submit-card">
+        <div class="m-section-head">
+          <h1 class="m-section-title">投递文章</h1>
+          <div class="m-input-modes" aria-label="投递方式" role="group">
+            <button id="mModeUrl" type="button" aria-pressed="true">贴链接</button>
+            <button id="mModeText" type="button" aria-pressed="false">贴正文</button>
+          </div>
+        </div>
+        <div id="mInboxUrlFields">
+          <label for="mInboxUrls">文章链接</label>
+          <textarea id="mInboxUrls" rows="3" placeholder="粘贴链接，每行一篇" spellcheck="false" autocapitalize="none"></textarea>
+        </div>
+        <div id="mInboxTextFields" class="hidden">
+          <label for="mInboxTitle">标题（选填）</label>
+          <input id="mInboxTitle" type="text" placeholder="给这篇文章起个名字">
+          <label for="mInboxContent">文章正文</label>
+          <textarea id="mInboxContent" rows="5" placeholder="粘贴文章正文"></textarea>
+        </div>
+        <div class="m-submit-actions">
+          <label for="mInboxStyle">节目风格
+            <select id="mInboxStyle">
+              <option value="deep_dive">深度主讲</option><option value="dialogue">轻松对谈</option><option value="debate">正反交锋</option>
+            </select>
+          </label>
+          <button id="mInboxSend" type="submit" class="m-send-btn">投递到电脑</button>
+        </div>
+        <p id="mInboxResult" class="m-inbox-note" role="status">电脑工作台打开后即可接单。</p>
+      </form>
+      <section aria-labelledby="mRecordsHeading">
+        <h2 id="mRecordsHeading" class="m-section-title">投递记录</h2>
+        <p id="mInboxEmpty" class="m-inbox-note" role="status">暂无投递记录</p>
+        <ul id="mInboxRecords" class="m-inbox-records"></ul>
+      </section>
+    </section>
 
     <!-- 视图二：当前播放详情 + 金句 + 同步台词 -->
     <section id="mViewPlayer" class="m-main m-player-view hidden" role="tabpanel" aria-labelledby="mTabPlayer">
@@ -158,6 +195,7 @@
     <audio id="mAudio" preload="metadata" playsinline></audio>
   </div>
 
+  <script src="/publicModel.js" defer></script>
   <script src="/mobile.js" defer></script>
 </body>
 </html>

@@ -1,19 +1,8 @@
 (function () {
   'use strict';
 
-  // Kept in the shipped workbench entry so the portable and desktop allowlists stay identical.
-  function parseUrlLines(value) {
-    return value.split(/\r\n|[\r\n]/).map(line => line.trim()).filter(Boolean).map(line => {
-      let valid = false;
-      if (/^https?:\/\/[^/\\\s]/i.test(line) && !/[\s\\]/.test(line)) {
-        try {
-          const url = new URL(line);
-          valid = Boolean(url.hostname && !url.username && !url.password);
-        } catch { /* Keep the invalid line for the batch result. */ }
-      }
-      return { line, valid };
-    });
-  }
+  const { parseUrlLines, inboxTitle } = typeof document === 'undefined'
+    ? require('../src/services/publicModel') : window.InkCastPublicModel;
 
   function generateLabel(count, busy) {
     if (count >= 2) return `批量加入队列（${count} 篇）`;
@@ -55,6 +44,7 @@
     ttsConfig: 'ai_podcast_tts_config',
     podcastStyle: 'ai_podcast_script_style',
     autoCheckUpdates: 'ai_podcast_auto_check_updates',
+    inboxAuto: 'inkcast_inbox_auto',
     ignoredUpdateVersion: 'ai_podcast_ignored_update_version',
   };
 
@@ -336,6 +326,8 @@
     pageHidden: false,
     submittingDraft: false,
     queueActions: new Set(),
+    inbox: { pending: [], auto: readStorage(STORAGE_KEYS.inboxAuto) !== '0', busy: false, fetching: false,
+      revision: 0, timer: null, paused: '', message: '', viewKey: '' },
     queueViewKey: '',
     pollTimer: null,
     pollInFlight: false,
@@ -538,6 +530,12 @@
     btnBatchGenerate: document.getElementById('btnBatchGenerate'),
     queuePanel: document.getElementById('queuePanel'),
     queueList: document.getElementById('queueList'),
+    inboxPanel: document.getElementById('inboxPanel'),
+    inboxCount: document.getElementById('inboxCount'),
+    inboxAuto: document.getElementById('inboxAuto'),
+    inboxAddAll: document.getElementById('inboxAddAll'),
+    inboxHint: document.getElementById('inboxHint'),
+    inboxList: document.getElementById('inboxList'),
     progressSection: document.getElementById('progressSection'),
     progressStatusBadge: document.getElementById('progressStatusBadge'),
     stageElapsed: document.getElementById('stageElapsed'),
@@ -1751,6 +1749,140 @@
     }
   }
 
+  function inboxVisible() {
+    return isLocalModelPage() && !state.pageHidden && !document.hidden;
+  }
+
+  function inboxHasKey() {
+    return state.llmSummaryStatus?.modelValid !== false &&
+      (state.llm.apiKey ? Boolean(state.llm.baseURL) : state.llmSummaryStatus?.serverConfigured === true);
+  }
+
+  function completedOrLeftQueue(previous, live) {
+    const liveIds = new Set(live.map(task => task.id));
+    return [...previous].some(([id, status]) => ['running', 'queued'].includes(status) && !liveIds.has(id));
+  }
+
+  function renderInbox() {
+    const inbox = state.inbox;
+    const count = inbox.pending.length;
+    dom.inboxPanel.classList.remove('hidden');
+    dom.inboxCount.textContent = count ? String(count) : '';
+    dom.inboxAddAll.classList.toggle('hidden', !count);
+    dom.inboxAddAll.disabled = inbox.busy;
+    dom.inboxHint.textContent = count && !inboxHasKey() ? '请先配置模型与语音后点击入队。' : inbox.message;
+    const key = JSON.stringify([inbox.busy, inbox.pending.map(item => [item.id, item.updatedAt])]);
+    if (key === inbox.viewKey) return;
+    inbox.viewKey = key;
+    dom.inboxList.replaceChildren(...inbox.pending.map(item => {
+      const row = document.createElement('li');
+      row.className = 'queue-row';
+      const body = document.createElement('div');
+      const title = document.createElement('p');
+      title.className = 'queue-title';
+      title.textContent = safeTaskText(inboxTitle(item));
+      const style = document.createElement('span');
+      style.className = 'queue-meta';
+      style.textContent = PODCAST_STYLE_LABELS[item.podcastStyle] || '深度主讲';
+      body.append(title, style);
+      const actions = document.createElement('div');
+      actions.className = 'inbox-actions';
+      const add = createActionBtn('加入队列', 'btn btn-ghost btn-sm', () => handleInboxItems([item]));
+      const ignore = createActionBtn('忽略', 'btn btn-ghost btn-sm', () => handleInboxItems([item], { dismiss: true }));
+      add.disabled = ignore.disabled = inbox.busy;
+      actions.append(add, ignore);
+      row.append(body, actions);
+      return row;
+    }));
+  }
+
+  function inboxPost(path, body) {
+    return apiJson(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  async function relayInboxItem(item, automatic) {
+    const path = '/api/inbox/' + encodeURIComponent(item.id);
+    const { claimToken } = await inboxPost(path + '/claim', {});
+    try {
+      if (automatic && (!inboxVisible() || !state.inbox.auto)) {
+        await inboxPost(path + '/release', { claimToken });
+        return false;
+      }
+      const source = item.mode === 'url' ? { url: item.url } : { title: item.title, content: item.content };
+      const task = await postTask({ mode: item.mode, ...source, podcastStyle: item.podcastStyle, inboxId: item.id, claimToken },
+        { ...buildCredsPayload(), tts: buildTtsPayload() });
+      acceptTask(task);
+      await inboxPost(path + '/bind', { taskId: task.id, claimToken });
+      return true;
+    } catch (error) {
+      // The server reconciles an already-created task if its response was lost.
+      await inboxPost(path + '/release', { claimToken }).catch(() => {});
+      throw error;
+    }
+  }
+
+  async function handleInboxItems(items, { automatic = false, dismiss = false } = {}) {
+    const inbox = state.inbox;
+    if (inbox.busy || !items.length || !inboxVisible()) return;
+    if (!dismiss && !inboxHasKey()) { renderInbox(); return; }
+    inbox.busy = true;
+    inbox.revision++;
+    if (!dismiss) { inbox.paused = ''; inbox.message = ''; }
+    renderInbox();
+    try {
+      for (const item of items) {
+        if (!inboxVisible() || (automatic && !inbox.auto)) break;
+        try {
+          if (dismiss) await apiJson('/api/inbox/' + encodeURIComponent(item.id), { method: 'DELETE' });
+          else if (!await relayInboxItem(item, automatic)) break;
+        } catch (err) {
+          if (!['INBOX_CONFLICT', 'INBOX_NOT_FOUND'].includes(err.code)) throw err;
+          // Another workbench claimed or processed this item.
+        }
+        inbox.pending = inbox.pending.filter(p => p.id !== item.id);
+      }
+    } catch (err) {
+      if (err.code === 'QUEUE_FULL') {
+        inbox.paused = 'full';
+        inbox.message = '生成队列已满，空出位置后再接单。';
+        void pollCurrentTask();
+      } else {
+        inbox.paused = err.status ? 'manual' : 'network';
+        inbox.message = (safeTaskText(err.message) || '电脑接单失败') + '，可手动重试。';
+      }
+    } finally {
+      inbox.busy = false;
+      inbox.revision++;
+      renderInbox();
+    }
+  }
+
+  async function pollInbox() {
+    const inbox = state.inbox;
+    if (!inboxVisible() || inbox.fetching) return;
+    window.clearTimeout(inbox.timer);
+    inbox.fetching = true;
+    const revision = inbox.revision;
+    try {
+      if (inbox.busy) return;
+      const { items } = await apiJson('/api/inbox', { cache: 'no-store' });
+      if (!inboxVisible() || revision !== inbox.revision) return;
+      // The inbox returns newest first. Hand off in the original delivery order.
+      inbox.pending = items.filter(item => item.status === 'pending').reverse();
+      if (!inbox.paused) inbox.message = '';
+      renderInbox();
+      if (inbox.auto && !inbox.paused && inboxHasKey()) {
+        await handleInboxItems(inbox.pending, { automatic: true });
+      }
+    } catch {
+      if (!inbox.paused) inbox.message = '暂时无法读取手机投递，正在重试…';
+      renderInbox();
+    } finally {
+      inbox.fetching = false;
+      if (inboxVisible()) inbox.timer = window.setTimeout(pollInbox, 5000);
+    }
+  }
+
   function safeTaskText(text) {
     return window.InkCastPublicModel.redactProviderDetail(String(text || ''), collectKnownClientSecrets());
   }
@@ -1842,6 +1974,12 @@
       const previous = new Map(state.tasks.map(t => [t.id, t.status]));
       const completed = items.filter(t => t.status === 'completed' && previous.get(t.id) !== 'completed' &&
         (state.queueReady || previous.has(t.id)));
+      const live = items.filter(t => t.status === 'running' || t.status === 'queued');
+      if ((state.inbox.paused === 'full' && live.length < 20) ||
+          (state.inbox.paused === 'network' && completedOrLeftQueue(previous, live))) {
+        state.inbox.paused = '';
+        state.inbox.message = '';
+      }
       state.tasks = items;
       state.queueReady = true;
       renderQueue();
@@ -5891,7 +6029,27 @@
       if (dom.mobileMiniPlayer) dom.mobileMiniPlayer.dataset.speaker = 'none';
     });
 
+    dom.inboxAuto.checked = state.inbox.auto;
+    dom.inboxAuto.addEventListener('change', () => {
+      state.inbox.auto = dom.inboxAuto.checked;
+      writeStorage(STORAGE_KEYS.inboxAuto, state.inbox.auto ? '1' : '0');
+      state.inbox.paused = '';
+      state.inbox.message = '';
+      void pollInbox();
+    });
+    window.addEventListener('storage', event => {
+      if (event.key === STORAGE_KEYS.inboxAuto) {
+        state.inbox.auto = dom.inboxAuto.checked = event.newValue !== '0';
+        void pollInbox();
+      }
+    });
+    dom.inboxAddAll.addEventListener('click', () => handleInboxItems(state.inbox.pending));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) window.clearTimeout(state.inbox.timer);
+      else void pollInbox();
+    });
     window.addEventListener('pagehide', (e) => {
+      window.clearTimeout(state.inbox.timer);
       stopPolling();
       state.pageHidden = true;
       state.queueRevision++;
@@ -5928,6 +6086,7 @@
       if (!e.persisted) return;
       updateMobileMiniVisibility();
       state.pageHidden = false;
+      void pollInbox();
       void pollCurrentTask();
     });
 
@@ -6248,6 +6407,7 @@
     positionTabIndicator(true);
 
     await Promise.all([pollCurrentTask(), loadTtsProviders(), loadHistoryList(), refreshLanCompanionStatus({ silent: true })]);
+    void pollInbox();
 
     if (!state.currentPodcast && state.historyItems.length > 0) {
       await handleSelectHistory(state.historyItems[0].id);

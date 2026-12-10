@@ -23,7 +23,7 @@ const SOURCE_FILES = [
 ];
 const INTERNAL_FILES = ['ROADMAP.md', 'Plan.md', 'AGENTS.md', 'plan/draft.md', 'website/index.html'];
 const PRIVATE_FILES = [
-  '.env', '.env.local', '.git/config', '.DS_Store', 'server.log', 'data/server.pid', 'data/tasks/1.json',
+  '.env', '.env.local', '.git/config', '.DS_Store', 'server.log', 'data/server.pid', 'data/tasks/1.json', 'data/inbox.json',
   'data/tts-cache/cache.mp3', 'public/podcasts/secret-ep/full_podcast.mp3',
   '拾声集.app/Contents/sample', '其他启动器.app/Contents/sample',
   'test/private-fixture.js', 'src/private-notes.txt', 'public/private.html',

@@ -56,10 +56,10 @@ function browserFixture(page, { storage = new Map(), desktop, navigator = {}, fe
   const script = page === 'index' ? 'app.js' : 'mobile.js';
   const context = vm.createContext({ window, self: window, document, localStorage, navigator, URL, URLSearchParams,
     AbortController, TextEncoder, Uint8Array, atob, btoa, fetch, console });
-  if (page === 'index') {
-    for (const file of [require.resolve('tweetnacl/nacl-fast.min.js'), require.resolve('../../src/services/publicModel')]) {
-      vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: path.basename(file) });
-    }
+  const libraries = [require.resolve('../../src/services/publicModel')];
+  if (page === 'index') libraries.unshift(require.resolve('tweetnacl/nacl-fast.min.js'));
+  for (const file of libraries) {
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: path.basename(file) });
   }
   vm.runInContext(fs.readFileSync(path.join(dir, script), 'utf8'), context, { filename: script });
   return { window, document, id: document.getElementById, find, start: () => window.fire('DOMContentLoaded') };

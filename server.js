@@ -18,11 +18,12 @@ const { polishArticleText } = require('./src/services/textPolisher');
 const { recommendPodcastStyle } = require('./src/services/styleRecommender');
 const { acquireInstanceLock, withDataDirLock } = require('./src/services/instanceLock');
 const { createCollectionStore } = require('./src/services/collectionStore');
+const { createInboxStore } = require('./src/services/inboxStore');
 const { createLanCompanion } = require('./src/services/lanCompanion');
 const { suggestCollection } = require('./src/services/collectionSuggester');
 const { DEFAULT_MODEL, getCredentials, isPublicModel, llmSecrets, normalizeBaseURL } = require('./src/services/llmCredentials');
-const { createTaskManager, createPodcastCatalog } = require('./src/services/taskManager');
-const { checkId, InputError, ttsSecrets } = require('./src/services/validation');
+const { createTaskManager, createPodcastCatalog, readInboxTaskSummary } = require('./src/services/taskManager');
+const { checkId, filterSensitivePath, InputError, ttsSecrets } = require('./src/services/validation');
 const { createUpdateChecker, offlineResult } = require('./src/services/updateChecker');
 const { redactProviderDetail } = require('./src/services/providerHttp');
 
@@ -83,11 +84,25 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
       ...options, collectionStore, adminToken, extractor, podcastsDir, tasksDir: path.join(dataDir, 'tasks'), cacheDir: path.join(dataDir, 'tts-cache'),
     });
   }
+  const inboxSecrets = [filterSensitivePath(dataDir), filterSensitivePath(podcastsDir), desktopSessionToken, adminToken];
+  const inbox = createInboxStore({
+    dataDir, sensitive: inboxSecrets,
+    readTaskSummary(id) {
+      const sensitive = [...inboxSecrets, ...llmSecrets({}, {}, { includeDefaultBase: false })];
+      return manager?.getInboxTaskSummary ? manager.getInboxTaskSummary(id, sensitive) :
+        readInboxTaskSummary(path.join(dataDir, 'tasks'), id, sensitive);
+    },
+  });
+  const inboxAccess = action => withDataDirLock(dataDir, ownerToken, action);
+  const inboxApi = {
+    add: (payload, sensitive) => inboxAccess(() => inbox.add(payload, sensitive)),
+    list: () => inboxAccess(() => inbox.list()),
+  };
   const companionCatalog = createPodcastCatalog({
     podcastsDir, collectionStore, adminToken, extraSecrets: [desktopSessionToken, dataDir].filter(Boolean).map(String),
   });
   const lanCompanion = options.lanCompanion || createLanCompanion({
-    manager: taskManager || companionCatalog, collectionStore, publicDir, podcastsDir,
+    manager: taskManager || companionCatalog, collectionStore, publicDir, podcastsDir, inboxApi,
     getLanInterfaces: options.getLanInterfaces,
     sensitive: [desktopSessionToken, adminToken, dataDir, podcastsDir],
   });
@@ -195,7 +210,7 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
       delete payload.images;
     }
   }));
-  app.use('/api', express.json({ limit: '10mb' }), checkAvailable, withManagerAccess);
+  app.use('/api', express.json({ limit: '10mb' }), checkAvailable);
 
   function isLocalPage(req) {
     const host = req.hostname?.toLowerCase();
@@ -203,6 +218,34 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     return ['localhost', '127.0.0.1', '[::1]', req.socket.localAddress].includes(host) &&
       (!origin || origin === req.protocol + '://' + req.get('host')) && req.get('sec-fetch-site') !== 'cross-site';
   }
+
+  function localInbox(req, res, next) {
+    if (isLoopbackRequest(req) && (desktopSessionToken || isLocalPage(req))) return next();
+    res.status(403).json({ success: false, error: '请在电脑本机访问，手机请通过随身听扫码配对' });
+  }
+  function inboxControl(req, res, next) {
+    if (isLoopbackRequest(req)) return localInbox(req, res, next);
+    return authorizePodcastWrite(req, res, next);
+  }
+  const inboxResponse = (action, status = 200) => (req, res) => {
+    const data = inboxAccess(() => action(req));
+    res.set('Cache-Control', 'no-store').status(status).json({ success: true, data });
+  };
+  app.get('/api/inbox', localInbox, inboxResponse(() => inbox.list()));
+  app.post('/api/inbox', localInbox, inboxResponse(req => inbox.add(req.body, requestSecrets(req)), 201));
+  app.post('/api/inbox/:id/claim', inboxControl, inboxResponse(req => inbox.claim(req.params.id)));
+  app.post('/api/inbox/:id/bind', inboxControl, inboxResponse(req => inbox.bind(req.params.id, req.body?.taskId, req.body?.claimToken)));
+  app.post('/api/inbox/:id/release', inboxControl, inboxResponse(req => inbox.release(req.params.id, req.body?.claimToken)));
+  app.delete('/api/inbox/:id', inboxControl, inboxResponse(req => inbox.dismiss(req.params.id)));
+  app.post('/api/tasks', (req, res, next) => {
+    if (!Object.hasOwn(req.body || {}, 'inboxId')) return next('route');
+    return inboxControl(req, res, next);
+  }, inboxResponse(req => {
+    initializeManager();
+    const { inboxId, claimToken, ...settings } = req.body;
+    return inbox.enqueue(inboxId, claimToken, manager, settings);
+  }, 202));
+  app.use('/api', withManagerAccess);
 
   const companionControl = action => async (req, res) => {
     res.set('Cache-Control', 'no-store');

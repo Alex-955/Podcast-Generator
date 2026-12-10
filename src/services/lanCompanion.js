@@ -210,7 +210,7 @@ function hasDiskMetadata(podcastsDir, id) {
   }
 }
 
-function createLanCompanion({ manager, getManager = () => manager, collectionStore, publicDir, podcastsDir,
+function createLanCompanion({ manager, getManager = () => manager, collectionStore, publicDir, podcastsDir, inboxApi,
   getLanInterfaces = os.networkInterfaces, bindHost, sensitive = [] }) {
   if (bindHost !== undefined) {
     const address = isIPv6(bindHost) ? new SocketAddress({ address: bindHost, family: 'ipv6' }).address : bindHost;
@@ -291,7 +291,10 @@ function createLanCompanion({ manager, getManager = () => manager, collectionSto
     }
     app.use((req, res, next) => {
       res.set(HEADERS);
-      if (!['GET', 'HEAD'].includes(req.method)) return res.set('Allow', 'GET, HEAD').sendStatus(405);
+      const inboxPath = inboxApi && req.path === '/api/inbox';
+      if (!['GET', 'HEAD'].includes(req.method) && !(inboxPath && req.method === 'POST')) {
+        return res.set('Allow', inboxPath ? 'GET, HEAD, POST' : 'GET, HEAD').sendStatus(405);
+      }
       if (current !== state) return res.status(401).json(AUTH_ERROR);
       next();
     });
@@ -319,6 +322,21 @@ function createLanCompanion({ manager, getManager = () => manager, collectionSto
     for (const name of ['mobile.css', 'mobile.js', 'icon.png']) {
       app.get('/' + name, (_req, res) => sendAsset(res, name));
     }
+    app.get('/publicModel.js', (_req, res) => res.sendFile(require.resolve('./publicModel')));
+    if (inboxApi) {
+      app.get('/api/inbox', auth, (_req, res) => res.json({ success: true, data: inboxApi.list() }));
+      app.post('/api/inbox', auth, express.json({ limit: '128kb' }), (req, res) => {
+        // Parsing a request body yields to stop/rotate; recheck the live session before writing.
+        if (current !== state || !paired(req)) return res.status(401).json(AUTH_ERROR);
+        if ((req.get('origin') && req.get('origin') !== req.protocol + '://' + req.get('host')) ||
+            req.get('sec-fetch-site') === 'cross-site') {
+          return res.status(403).json({ success: false, error: '请在已配对的随身听页面投递文章' });
+        }
+        const session = /(?:^|;\s*)inkcast_lan_session=([^;]+)/.exec(req.headers.cookie || '')?.[1];
+        const data = inboxApi.add(req.body, [state.pairToken, session]);
+        res.status(201).json({ success: true, data });
+      });
+    }
     app.use('/api/companion', auth);
     app.get('/api/companion/collections', (_req, res) => {
       res.json({ success: true, data: collectionStore.listCollections(readList().items) });
@@ -343,6 +361,15 @@ function createLanCompanion({ manager, getManager = () => manager, collectionSto
     app.use((_req, res) => res.sendStatus(404));
     app.use((err, _req, res, next) => {
       if (res.headersSent) return next(err);
+      if (_req.path === '/api/inbox') {
+        const status = err.statusCode || err.status || 500;
+        let message = '无法读取或保存投递记录';
+        if (err instanceof InputError || (err.statusCode && [400, 409, 503].includes(status))) message = err.message;
+        if (err.type === 'entity.parse.failed') message = '请求体必须是有效 JSON';
+        if (status === 413) message = '投递内容过长';
+        return res.status(status).json({ success: false, error: redactCollectionText(message, sensitive),
+          ...(typeof err.code === 'string' && /^(?:INBOX_[A-Z_]+|DATA_DIR_LOCKED)$/.test(err.code) && { code: err.code }) });
+      }
       const missing = ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES'].includes(err.code);
       res.status(missing ? 404 : err.statusCode || err.status || 500).json({ success: false, error: '无法读取该资源' });
     });

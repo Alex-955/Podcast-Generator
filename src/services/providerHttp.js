@@ -40,20 +40,24 @@ function checkEndpoint(endpoint, allowPrivate) {
   return url;
 }
 
-async function requestProvider(endpoint, { method, headers, body, signal, allowPrivateEndpoint = false, lookup = dns.lookup }) {
+function checkedLookup(lookup = dns.lookup, allowPrivate = false) {
+  return (hostname, options, callback) => {
+    Promise.resolve().then(() => lookup(hostname, { all: true })).then(records => {
+      if (!records.length) throw new Error('地址解析失败');
+      for (const { address } of records) checkAddress(address, allowPrivate);
+      if (options.all) callback(null, records);
+      else callback(null, records[0].address, records[0].family);
+    }).catch(callback);
+  };
+}
+
+async function requestProvider(endpoint, { method, headers, body, signal, allowPrivateEndpoint = false, lookup }) {
   const url = checkEndpoint(endpoint, allowPrivateEndpoint);
   const transport = url.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
     const req = transport.request(url, {
       method, headers, signal, agent: false,
-      lookup(hostname, options, callback) {
-        Promise.resolve().then(() => lookup(hostname, { all: true })).then(records => {
-          if (!records.length) throw new Error('地址解析失败');
-          for (const { address } of records) checkAddress(address, allowPrivateEndpoint);
-          if (options.all) callback(null, records);
-          else callback(null, records[0].address, records[0].family);
-        }).catch(callback);
-      },
+      lookup: checkedLookup(lookup, allowPrivateEndpoint),
     }, resolve);
     req.on('error', reject);
     req.end(body);
@@ -162,6 +166,6 @@ async function withProviderResponse(endpoint, request, {
 }
 
 module.exports = {
-  ProviderError, checkEndpoint, requestProvider, boundedChunks, readText, readJson, upstreamError, httpStatusError,
+  ProviderError, checkEndpoint, checkedLookup, requestProvider, boundedChunks, readText, readJson, upstreamError, httpStatusError,
   chatStatusError, checkChatCompletion, redactProviderDetail, withProviderResponse,
 };

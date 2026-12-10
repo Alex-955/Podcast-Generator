@@ -316,6 +316,16 @@
           <ul id="queueList" class="queue-list"></ul>
         </section>
 
+        <section id="inboxPanel" class="rail-section inbox-panel hidden" aria-labelledby="inboxHeading">
+          <div class="section-head">
+            <h2 id="inboxHeading" class="rail-heading">手机投递 <span id="inboxCount"></span></h2>
+            <button type="button" id="inboxAddAll" class="btn btn-ghost btn-sm hidden">全部加入队列</button>
+          </div>
+          <label class="inbox-auto"><input type="checkbox" id="inboxAuto" checked>收到手机投递后自动加入队列</label>
+          <p id="inboxHint" class="queue-error" role="status"></p>
+          <ul id="inboxList" class="queue-list"></ul>
+        </section>
+
         <!-- 4. 本地历史播客 -->
         <section id="historySection" class="rail-section history-section enter-stagger-2" aria-label="最近本地播客">
           <div class="section-head">
@@ -961,7 +971,7 @@
         <div class="modal-head">
           <div>
             <h2 id="lanCompanionModalTitle" class="modal-title">手机同 WiFi 随身听</h2>
-            <p class="modal-subtitle">局域网安全只读收听 · 把拾声集装进口袋</p>
+            <p class="modal-subtitle">同一 Wi-Fi 下，用手机投递文章、收听播客</p>
           </div>
           <button type="button" id="btnCloseLanCompanionModal" class="btn-icon-quiet" aria-label="关闭手机随身听弹窗">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -979,9 +989,9 @@
                 <span class="lan-dot-idle" aria-hidden="true"></span>
                 <span>当前未开启局域网随身听</span>
               </div>
-              <p class="lan-intro-lead">在局域网内安全开启只读随身听，手机扫码即听，不暴露任何设置与密钥。</p>
+              <p class="lan-intro-lead">开启后用手机扫码，投递的文章会出现在电脑工作台。</p>
               <ul class="lan-feature-list">
-                <li>主服务始终锁定本机 <code>127.0.0.1</code>，伴随端口物理只读隔离</li>
+                <li>手机无需配置模型或语音，生成由电脑接力</li>
                 <li>支持按合集筛选、同步高亮台词、锁屏播控与离线保存 MP3</li>
               </ul>
             </div>

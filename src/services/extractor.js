@@ -1,4 +1,6 @@
+const http = require('node:http');
 const https = require('https');
+const { checkEndpoint, checkedLookup } = require('./providerHttp');
 const axios = require('axios');
 const cheerio = require('cheerio');
 
@@ -116,7 +118,7 @@ function isBlockedIpv4(hostname) {
  * B0-6/B-F3 SSRF 基线：默认拒绝抓取本机/内网/链路本地目标；
  * 合法本地来源可用 ALLOW_PRIVATE_FETCH=1 显式放开（见 security-notes.md）。
  * B-F3 已覆盖：IPv6 规范化（含 IPv4-mapped 点分/十六进制形态）、defaultFetcher 逐跳校验重定向。
- * 仍未覆盖：DNS 解析后的地址复检（rebinding 防护）——不宣称完整 SSRF 防护。
+ * 手机投递另在每跳连接时检查 DNS 并只向 socket 提供已校验的地址。
  */
 function assertSafeFetchTarget(rawUrl) {
   if (process.env.ALLOW_PRIVATE_FETCH === '1') return;
@@ -158,6 +160,14 @@ function assertSafeFetchTarget(rawUrl) {
   }
 }
 
+function assertPublicArticleTarget(rawUrl) {
+  assertSafeFetchTarget(rawUrl);
+  const url = URL.parse(rawUrl);
+  if (!url) throw inputError('请输入有效的文章链接');
+  url.hash = '';
+  checkEndpoint(url.href, false);
+}
+
 /** 命中微信错误页时抛出带指引的错误 */
 function assertNotWechatErrorPage(url, html) {
   if (!url.includes('mp.weixin.qq.com')) return;
@@ -196,12 +206,13 @@ const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 /** 单跳抓取超时（毫秒）；请求实现自带 AbortSignal，避免 axios timeout 的定时器泄漏（见 B-F4） */
 const FETCH_TIMEOUT_MS = 20000;
-async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT_MS, signal } = {}) {
+async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT_MS, signal, publicOnly = false, lookup } = {}) {
   const send = request || ((u, cfg) => axios.get(u, cfg));
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     if (signal?.aborted) throw abortError();
-    assertSafeFetchTarget(current); // 逐跳校验（B-F3）
+    if (publicOnly) assertPublicArticleTarget(current);
+    else assertSafeFetchTarget(current);
     // B-F4：不使用 axios 的 timeout 选项（连接阶段失败时其内部定时器不会清理，会挟持事件循环）；
     // 每跳自管定时器，finally 清理定时器和外部取消监听。
     const controller = new AbortController();
@@ -213,7 +224,12 @@ async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT
     let response;
     try {
       response = await send(current, {
-        ...(process.env.ALLOW_INSECURE_TLS === '1' && {
+        ...(publicOnly ? {
+          // Connect directly using the validated answers, keeping the URL hostname for Host and TLS.
+          proxy: false,
+          httpAgent: new http.Agent({ lookup: checkedLookup(lookup) }),
+          httpsAgent: new https.Agent({ lookup: checkedLookup(lookup) }),
+        } : process.env.ALLOW_INSECURE_TLS === '1' && {
           httpsAgent: new https.Agent({ rejectUnauthorized: false }),
         }),
         headers,
@@ -249,14 +265,14 @@ async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT
 }
 
 /** 用指定 UA 抓取并解析页面，返回 { title, content }（content 可能为空字符串） */
-async function fetchAndParse(url, userAgent, fetcher, { signal }) {
+async function fetchAndParse(url, userAgent, fetcher, options) {
   const headers = {
     'User-Agent': userAgent,
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
-  const response = await fetcher(url, headers, { signal });
-  if (signal?.aborted) throw abortError();
+  const response = await fetcher(url, headers, options);
+  if (options.signal?.aborted) throw abortError();
 
   const html = typeof response.data === 'string' ? response.data : String(response.data);
   assertNotWechatErrorPage(url, html);
@@ -349,7 +365,7 @@ async function extractArticleFromUrl(rawUrl, options = {}) {
   // 策略一：微信移动端 UA；抓不到足够正文时再用桌面 UA 重试一次
   for (const userAgent of [WECHAT_MOBILE_UA, DESKTOP_UA]) {
     try {
-      const { title, content } = await fetchAndParse(url, userAgent, fetcher, { signal });
+      const { title, content } = await fetchAndParse(url, userAgent, fetcher, { signal, publicOnly: options.publicOnly });
       if (signal?.aborted) throw abortError();
       candidates.push({ title, content });
       if (content && content.length >= MIN_CONTENT_LENGTH) break;
@@ -412,6 +428,7 @@ module.exports = {
   extractArticleFromUrl,
   assertValidUrl,
   assertSafeFetchTarget,
+  assertPublicArticleTarget,
   defaultFetcher,
   MAX_CONTENT_LENGTH,
 };
