@@ -67,6 +67,48 @@ test('投递仅持久化指定字段，保留完整公开文章链接，拦截�
   assert.equal(createInboxStore({ dataDir }).list().items.find(row => row.id === item.id).url, articleUrl);
 });
 
+test('配对手机投递的中文分隔符能原样读取，本机文件路径仍被拦截', async t => {
+  const dirs = scratch(t);
+  const port = await server(t, dirs);
+  const { data: lan } = await request(port, '/api/lan-companion/start', 'POST', {});
+  const paired = await request(lan.port, '/listen' + new URL(lan.url).search);
+  const auth = { cookie: paired.headers.get('set-cookie').split(';')[0] };
+  const payload = { mode: 'text', title: '设置/隐私', content: '打开设置/隐私，然后返回。输入/输出/格式可以切换。' };
+  const submit = body => request(lan.port, '/api/inbox', 'POST', body, auth);
+  assert.equal((await submit(payload)).status, 201);
+  for (const content of ['目录是/Users/example/document', '请查看 /custom/project/file', '位置是C:\\Users\\example']) {
+    assert.equal((await submit({ ...payload, content })).status, 400);
+  }
+  const records = (await request(lan.port, '/api/inbox', 'GET', undefined, auth)).data.items;
+  assert.deepEqual(records.map(({ title, content }) => ({ title, content })), [{ title: payload.title, content: payload.content }]);
+  assert.equal(JSON.parse(fs.readFileSync(dirs.file)).items[0].content, payload.content);
+});
+
+test('更换模型接口后按条脱敏，仍可读取、投递、接单和忽略其他记录', t => {
+  const dirs = scratch(t);
+  const endpoint = 'https://changed-model.example';
+  const previous = process.env.LLM_BASE_URL;
+  t.after(() => {
+    if (previous === undefined) delete process.env.LLM_BASE_URL;
+    else process.env.LLM_BASE_URL = previous;
+  });
+  const initial = createInboxStore(dirs);
+  const guide = initial.add({ ...article, content: '接口说明 ' + endpoint + '，打开设置/隐私。' });
+  const linked = initial.add({ mode: 'url', url: endpoint + '/article' });
+  const normal = initial.add(article);
+  process.env.LLM_BASE_URL = endpoint;
+  const restarted = createInboxStore(dirs);
+  const { items } = restarted.list();
+  assert.equal(items.find(item => item.id === guide.id).content, '接口说明 ***，打开设置/隐私。');
+  assert.equal(items.find(item => item.id === linked.id).status, 'dismissed');
+  assert.ok(!JSON.stringify(items).includes(endpoint));
+  assert.equal(restarted.claim(guide.id).status, 'claimed');
+  assert.equal(restarted.dismiss(normal.id).status, 'dismissed');
+  assert.equal(restarted.add(article).status, 'pending');
+  assert.ok(!fs.readFileSync(dirs.file, 'utf8').includes(endpoint));
+  assert.throws(() => restarted.add({ ...article, content: '新正文 ' + endpoint }), { statusCode: 400 });
+});
+
 test('容量保留释放槽位、最近记录和未处理投递，自动淘汰过期忽略项', t => {
   const { dataDir, file } = scratch(t);
   let time = 0;
@@ -164,8 +206,9 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
   const seen = [];
   const port = await server(t, dirs, {
     queueCapacity: 2,
-    extractor: async ({ url }) => {
+    extractor: async ({ url }, { publicOnly }) => {
       assert.equal(url, articleUrl);
+      assert.equal(publicOnly, true);
       return { title: '来自链接', content: '离线抓取的正文' };
     },
     scriptGenerator: async ({ title, content, podcastStyle }) => {
@@ -241,6 +284,26 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
   fs.unlinkSync(path.join(dirs.dataDir, 'tasks', second.inboxId + '.json'));
   const missing = (await mobileInbox()).find(row => row.id === second.inboxId);
   assert.deepEqual([missing.status, missing.taskStatus, missing.podcastId], ['queued', null, null]);
+});
+
+test('手机链接在重启后断点续跑时仍执行公网抓取规则', async t => {
+  const dirs = scratch(t);
+  const policies = [];
+  const options = { ...dirs, host: '127.0.0.1', port: 0, extractor(_source, { publicOnly }) {
+    policies.push(publicOnly);
+    throw new Error('离线抓取暂停');
+  } };
+  const first = await startServer(options);
+  t.after(() => first.close());
+  const { data: item } = await request(first.port, '/api/inbox', 'POST', { mode: 'url', url: articleUrl });
+  const { data: claim } = await request(first.port, '/api/inbox/' + item.id + '/claim', 'POST', {});
+  assert.equal((await request(first.port, '/api/tasks', 'POST', { ...credentials, inboxId: item.id, claimToken: claim.claimToken })).status, 202);
+  await first.close();
+  const next = await startServer(options);
+  t.after(() => next.close());
+  assert.equal((await request(next.port, '/api/tasks/' + item.id + '/resume', 'POST', credentials)).status, 202);
+  await next.close();
+  assert.deepEqual(policies, [true, true]);
 });
 
 test('跨文件写入中断按既有检查点恢复；冷启动只读汇总不修改检查点；收件箱受实例目录锁保护', async t => {

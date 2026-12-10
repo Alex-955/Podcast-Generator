@@ -426,7 +426,8 @@ function createTaskManager({
     const input = { ...dto.input, mode };
     // Restarting the extractor requires the original article URL, including any article signature.
     if (mode === 'url' && typeof url === 'string' && /^https?:\/\//i.test(url) && !containsSecrets(sensitive, url)) input.url = url;
-    const record = { ...dto, input, ...(task.targetPodcastId && { mode: 'resynthesize', baseVersion: task.baseVersion }),
+    const record = { ...dto, input, ...(task.publicFetchOnly && { publicFetchOnly: true }),
+      ...(task.targetPodcastId && { mode: 'resynthesize', baseVersion: task.baseVersion }),
       ttsScopeHash: task.ttsScopeHash, ttsAccountHash: task.ttsAccountHash, sourceContent: task.sourceContent,
       script: task.script, ...(task.clearPending && { clearPending: true }) };
     atomicWrite(path.join(tasksDir, task.id + '.json'), JSON.stringify(record));
@@ -715,7 +716,7 @@ function createTaskManager({
       }
       if (!task.sourceContent && !task.script) {
         enter('extract');
-        const article = await extractor({ url: task.input.url }, { signal });
+        const article = await extractor({ url: task.input.url }, { signal, publicOnly: task.publicFetchOnly === true });
         signal.throwIfAborted();
         if (containsSecrets(speech.secrets, article.title, article.content)) {
           throw new Error('抓取内容包含敏感凭据，已拦截并中止保存');
@@ -868,6 +869,7 @@ function createTaskManager({
     const source = getInput(payload);
     const task = {
       id: inboxTaskId ?? randomUUID(), stage: 'extract', podcastStyle, sourceType, ...source, ...speech.settings,
+      ...(inboxTaskId && source.input.mode === 'url' && { publicFetchOnly: true }),
       ttsAccountHash: speech.accountHash, ttsScopeHash: speech.scopeHash, script: null,
       progress: { ...stageProgress('extract'), completedSegments: 0, totalSegments: 0, cachedSegments: 0 },
       createdAt: now(), podcastId: null,

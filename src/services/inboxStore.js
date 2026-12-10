@@ -4,10 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, randomUUID } = require('node:crypto');
 const { atomicWrite } = require('./atomicWrite');
-const { redactCollectionText } = require('./collectionStore');
-const { assertValidUrl, assertSafeFetchTarget } = require('./extractor');
+const { assertValidUrl, assertPublicArticleTarget } = require('./extractor');
 const { llmSecrets } = require('./llmCredentials');
-const { checkEndpoint } = require('./providerHttp');
+const { redactSecrets } = require('./publicModel');
 const { normalizePodcastStyle } = require('./scriptEngine');
 const { InputError, MAX_CONTENT_LENGTH, validateScriptRequest } = require('./validation');
 
@@ -21,26 +20,31 @@ const error = (statusCode, code, message) => Object.assign(new Error(message), {
 const conflict = () => error(409, 'INBOX_CONFLICT', '这条投递的状态已变更，请刷新收件箱');
 const privateInput = () => new InputError('投递内容包含凭据或本机路径，请移除后重新投递');
 
-function checkSourcePrivacy(value, secrets) {
-  const containsSecret = text => secrets.some(secret => text.includes(secret));
-  if (containsSecret(value) || /sk-[A-Za-z0-9_-]{6,}/.test(value)) throw privateInput();
-  // Article signatures and query tokens can be required to open a public link.
-  // Check their decoded values without treating every query parameter name as a credential.
-  const prose = value.replace(/https?:\/\/[^\s<>"'，。；）】]+/giu, link => {
-    const url = URL.parse(link);
-    if (!url) return link;
-    if (url.username || url.password) throw privateInput();
-    let decoded;
-    try { decoded = decodeURIComponent(url.pathname + url.hash); }
-    catch { decoded = url.pathname + url.hash; }
-    if (containsSecret(decoded)) throw privateInput();
+// Slashes between words are common in articles (设置/隐私). A standalone
+// absolute path, an OS root, or an explicit file/drive prefix is different.
+const PATH_PREFIX = /(?:\bfile:[\\/]|(?<![a-z0-9])[a-z]:[\\/]|\\\\|~[\\/]|\/(?:Users|home|private|tmp|etc|var|opt|mnt|Volumes)\/)/iu;
+const STANDALONE_PATH = /(?:^|[\s"'=([{，。：；（【])(?:\.{1,2}[\\/]|\/)\S/u;
+const ARTICLE_LINK = /(https?:\/\/[^\s<>"'，。；）】]+)/giu;
+
+function redactInboxSource(value, secrets) {
+  const sensitive = text => secrets.some(secret => text.includes(secret)) || /sk-[A-Za-z0-9_-]{6,}/.test(text);
+  return value.split(ARTICLE_LINK).map((part, index) => {
+    if (index % 2 === 0) return PATH_PREFIX.test(part) || STANDALONE_PATH.test(part) ? '***' : redactSecrets(part, secrets);
+    const url = URL.parse(part);
+    if (!url || url.username || url.password || sensitive(part)) return '***';
+    let decoded = url.pathname + url.hash;
+    try { decoded = decodeURIComponent(decoded); } catch { /* Keep the literal text. */ }
+    if (sensitive(decoded)) return '***';
+    // Preserve ordinary article parameters, including public article signatures.
     for (const param of url.searchParams.values()) {
-      if (containsSecret(param) || /^(?:file:|~[\\/]|\.{1,2}[\\/]|\\\\|[a-z]:[\\/]|\/(?:Users|home|tmp|private|etc|var|opt|mnt|Volumes)(?:\/|$))/i.test(param) ||
-          /sk-[A-Za-z0-9_-]{6,}/.test(param)) throw privateInput();
+      if (sensitive(param) || PATH_PREFIX.test(param) || /^\.{1,2}[\\/]/.test(param)) return '***';
     }
-    return ' ';
-  });
-  if (redactCollectionText(prose, secrets) !== prose) throw privateInput();
+    return part;
+  }).join('');
+}
+
+function checkSourcePrivacy(value, secrets) {
+  if (redactInboxSource(value, secrets) !== value) throw privateInput();
 }
 
 function sourceFields(payload, secrets) {
@@ -51,13 +55,7 @@ function sourceFields(payload, secrets) {
     const url = assertValidUrl(payload.url);
     if (url.length > 8192) throw new InputError('文章链接过长');
     if (/\s/.test(url)) throw new InputError('每次请投递一个完整链接');
-    assertSafeFetchTarget(url);
-    const parsed = URL.parse(url);
-    if (!parsed || parsed.username || parsed.password) throw new InputError('请输入不带登录凭据的有效文章链接');
-    // Public submissions keep a stricter literal-host check even if the local
-    // extractor has been explicitly configured to allow private sources.
-    parsed.hash = '';
-    checkEndpoint(parsed.href, false);
+    assertPublicArticleTarget(url);
     checkSourcePrivacy(url, secrets);
     return { mode: 'url', url, title: '', content: '', podcastStyle };
   }
@@ -89,15 +87,15 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
     if (!stat.isFile()) throw corrupt();
     const bytes = fs.readFileSync(file, 'utf8');
     let rows;
-    const secrets = secretsFor([]);
     try {
       const raw = JSON.parse(bytes);
       if (raw.version !== 1 || !Array.isArray(raw.items)) throw corrupt();
       rows = raw.items.map(({ id, mode, url, title, content, podcastStyle, status, taskId, createdAt, updatedAt }) => {
         if (typeof id !== 'string' || !UUID.test(id) || !['pending', 'claimed', 'queued', 'dismissed'].includes(status) ||
+            !['url', 'text'].includes(mode) || ![url, title, content].every(value => typeof value === 'string') ||
             (taskId !== null && taskId !== id) || (status === 'queued' && !taskId) ||
             ![createdAt, updatedAt].every(date => typeof date === 'string' && Number.isFinite(Date.parse(date)))) throw corrupt();
-        return { id, ...sourceFields({ mode, url, title, content, podcastStyle }, secrets), status, taskId, createdAt, updatedAt };
+        return { id, mode, url, title, content, podcastStyle: normalizePodcastStyle(podcastStyle), status, taskId, createdAt, updatedAt };
       });
     } catch { throw corrupt(); }
 
@@ -109,6 +107,18 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
       if (readTaskSummary(item.id)) Object.assign(item, { status: 'queued', taskId: item.id });
       else if (!leases.has(item.id)) item.status = 'pending';
       if (item.status !== 'claimed') recovered?.add(item.id);
+    }
+    // The stored schema is independent of today's provider settings. Apply
+    // current privacy rules per item before displaying, handing off or saving.
+    const secrets = secretsFor([]);
+    for (const item of rows) {
+      item.title = redactInboxSource(item.title, secrets);
+      item.content = redactInboxSource(item.content, secrets);
+      if (item.url && redactInboxSource(item.url, secrets) !== item.url) {
+        item.url = '';
+        item.title ||= '原链接含当前敏感配置，请重新投递';
+        if (item.status === 'pending' || item.status === 'claimed') item.status = 'dismissed';
+      }
     }
     return retain(rows);
   }

@@ -190,6 +190,57 @@ test('B-F3：defaultFetcher 正常跟随同域重定向', async () => {
   assert.strictEqual(r.data, '<html>正文</html>');
 });
 
+test('手机投递的每一跳通过连接自身的 DNS 回调取得公网地址，并保留 HTTP 主机名和 TLS 校验', async () => {
+  const lookups = [];
+  const urls = [];
+  const lookup = async hostname => {
+    lookups.push(hostname);
+    return [{ address: '8.8.8.8', family: 4 }];
+  };
+  await defaultFetcher('http://article.example/start', {}, { publicOnly: true, lookup, async request(url, config) {
+    urls.push(url);
+    assert.equal(config.proxy, false);
+    const agent = url.startsWith('https:') ? config.httpsAgent : config.httpAgent;
+    assert.notEqual(agent.options.rejectUnauthorized, false);
+    const records = await new Promise((resolve, reject) =>
+      agent.options.lookup(new URL(url).hostname, { all: true }, (error, addresses) => error ? reject(error) : resolve(addresses)));
+    assert.deepEqual(records, [{ address: '8.8.8.8', family: 4 }]);
+    return urls.length === 1 ? { status: 302, headers: { location: 'https://story.example/s?mid=2' } } : { status: 200 };
+  } });
+  assert.deepEqual(urls, ['http://article.example/start', 'https://story.example/s?mid=2']);
+  assert.deepEqual(lookups, ['article.example', 'story.example']);
+});
+
+test('手机投递独立执行公网规则，私网 DNS 答案和非公开重定向均被拒绝', async t => {
+  const previous = process.env.ALLOW_PRIVATE_FETCH;
+  process.env.ALLOW_PRIVATE_FETCH = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ALLOW_PRIVATE_FETCH;
+    else process.env.ALLOW_PRIVATE_FETCH = previous;
+  });
+  const lookup = async () => [{ address: '8.8.8.8', family: 4 }, { address: '127.0.0.1', family: 4 }];
+  const options = { publicOnly: true, lookup, request(_url, config) {
+    return new Promise((resolve, reject) => config.httpsAgent.options.lookup('article.example', { all: false },
+      (err, address) => err ? reject(err) : resolve({ status: 200, data: address })));
+  } };
+  await assert.rejects(defaultFetcher('https://article.example', {}, options), { statusCode: 400 });
+  let requests = 0;
+  await assert.rejects(defaultFetcher('https://article.example', {}, { publicOnly: true, request() {
+    requests++;
+    return { status: 302, headers: { location: 'http://127.0.0.1/' } };
+  } }), { statusCode: 400 });
+  assert.equal(requests, 1);
+});
+
+test('手机链接的真实 HTTP 和 HTTPS 传输使用指定解析器，解析失败即停止', async () => {
+  const names = [];
+  const lookup = async hostname => { names.push(hostname); throw new Error('离线解析失败'); };
+  for (const protocol of ['http', 'https']) {
+    await assert.rejects(defaultFetcher(protocol + '://article.example/story', {}, { publicOnly: true, lookup }), /离线解析失败/);
+  }
+  assert.deepEqual(names, ['article.example', 'article.example']);
+});
+
 test('预先取消时，抓取器与文章入口均直接抛 AbortError', async () => {
   const signal = AbortSignal.abort(new Error('自定义取消原因'));
   const unreachable = () => assert.fail('已取消，不应发起请求');
