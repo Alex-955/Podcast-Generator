@@ -177,8 +177,8 @@ test('单链接仍先解析、推荐风格并预览，满额时保留预览以�
   assert.ok(!page.id('confirmCard').classList.contains('hidden'));
 });
 
-test('带参数文章在抓取前中断，队列项接受新链接并保留工作台草稿', async () => {
-  const article = { ...queued('article', null), status: 'failed', input: { url: 'https://article.example/story', requiresSourceUrl: true } };
+test('带参数文章一键续跑，工作台上另一篇文章的草稿保留', async () => {
+  const article = { ...queued('article', null), status: 'failed', input: { url: 'https://article.example/s?mid=42' } };
   const items = [article];
   let body;
   const page = await openWorkbench(items, (_url, data) => {
@@ -189,12 +189,8 @@ test('带参数文章在抓取前中断，队列项接受新链接并保留工�
   const draft = page.id('inputUrl');
   draft.value = 'https://next.example';
   const row = page.id('queueList').children[0];
-  const field = row.children[0].children.at(-1);
   await row.children[1].fire('click');
-  assert.equal(body, undefined);
-  field.value = 'https://article.example/story?sig=fresh-fixture';
-  await row.children[1].fire('click');
-  assert.equal(body.url, field.value);
+  assert.equal(Object.hasOwn(body, 'url'), false);
   assert.ok(body.tts);
   assert.equal(draft.value, 'https://next.example');
 });

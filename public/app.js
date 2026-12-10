@@ -336,7 +336,6 @@
     pageHidden: false,
     submittingDraft: false,
     queueActions: new Set(),
-    resumeUrlFields: new Map(),
     queueViewKey: '',
     pollTimer: null,
     pollInFlight: false,
@@ -1770,12 +1769,10 @@
     if (running) renderTaskProgress(running);
     updateGenerateControls();
     const key = JSON.stringify(rows.map(t => [t.id, t.status, t.queuePosition, t.input?.title, t.input?.url,
-      t.podcastTitle, t.podcastStyle, t.error, t.hasScript, t.input?.requiresSourceUrl, state.queueActions.has(t.id)]));
+      t.podcastTitle, t.podcastStyle, t.error, t.hasScript, state.queueActions.has(t.id)]));
     if (state.queueViewKey === key) return;
     state.queueViewKey = key;
     dom.queuePanel.classList.toggle('hidden', !rows.length);
-    const previousFields = state.resumeUrlFields;
-    state.resumeUrlFields = new Map();
     dom.queueList.replaceChildren(...rows.map(task => {
       const row = document.createElement('li');
       row.className = 'queue-row';
@@ -1797,19 +1794,8 @@
         body.appendChild(error);
       }
       const pending = task.status === 'running' || task.status === 'queued';
-      let sourceField;
-      if (!pending && task.input?.requiresSourceUrl) {
-        sourceField = previousFields.get(task.id) || document.createElement('input');
-        sourceField.type = 'url';
-        sourceField.autocomplete = 'off';
-        sourceField.className = 'queue-source-url';
-        sourceField.placeholder = '粘贴完整原链接后重新排队';
-        sourceField.setAttribute('aria-label', '续跑所需的完整原文章链接');
-        state.resumeUrlFields.set(task.id, sourceField);
-        body.appendChild(sourceField);
-      }
       const button = createActionBtn(pending ? '取消' : task.hasScript ? '断点继续' : '重新排队', 'btn btn-ghost btn-sm',
-        () => changeQueuedTask(task, pending, sourceField));
+        () => changeQueuedTask(task, pending));
       button.disabled = state.queueActions.has(task.id);
       row.append(body, button);
       return row;
@@ -1964,14 +1950,8 @@
     return btn;
   }
 
-  async function changeQueuedTask(task, cancel, sourceField) {
+  async function changeQueuedTask(task, cancel) {
     if (state.queueActions.has(task.id)) return;
-    const sourceUrl = sourceField?.value.trim();
-    if (sourceField && !parseUrlLines(sourceUrl)[0]?.valid) {
-      showToast('请先粘贴这篇文章的完整原链接');
-      sourceField.focus();
-      return;
-    }
     state.queueActions.add(task.id);
     renderQueue();
     try {
@@ -1981,7 +1961,7 @@
         const tts = task.targetPodcastId && !state.ttsOverrides.has(task.id)
           ? buildResynthesizeTtsPayload(task) : buildTtsPayload();
         if (!task.targetPodcastId && !state.speedOverrides.has(task.id)) delete tts.speechSpeed;
-        options.body = JSON.stringify(task.targetPodcastId ? { tts } : { ...buildCredsPayload(), tts, ...(sourceUrl && { url: sourceUrl }) });
+        options.body = JSON.stringify(task.targetPodcastId ? { tts } : { ...buildCredsPayload(), tts });
       }
       const result = await apiJson(`/api/tasks/${encodeURIComponent(task.id)}/${cancel ? 'cancel' : 'resume'}`, options);
       state.ttsOverrides.delete(task.id);

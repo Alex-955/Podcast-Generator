@@ -4410,7 +4410,6 @@ button {
 .queue-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 10px; padding: 9px 0; }
 .queue-row + .queue-row { border-top: 1px solid var(--hairline); }
 .queue-title { margin: 0; font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
-.queue-source-url { width: 100%; min-width: 0; margin-top: 6px; padding: 5px 8px; font: inherit; font-size: 13px; }
 .queue-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--ink-muted); font-size: 12px; }
 .queue-status { background: var(--bg-subtle); border-radius: var(--radius-pill); padding: 1px 7px; }
 .queue-status.is-running { background: var(--ok-soft); color: var(--ok); }

@@ -1503,19 +1503,18 @@ test('任务列表仅返回脱敏摘要，队列满额、排队微调的局域�
   assert.equal((await api('tasks/' + edit.id + '/resume', 202, { tts }, true)).data.queuePosition, 1);
   await api('tasks/' + active.id + '/cancel', 403, {});
   await api('tasks/' + edit.id + '/cancel', 200, {}, true);
-  const privatePart = 'offline-article-access-value';
-  const { data: article } = await api('tasks', 202, { ...payload, mode: 'url', url: 'https://article.example/a?sig=' + privatePart });
+  const url = 'https://article.example/s?__biz=offline&mid=42&sn=edition';
+  const { data: article } = await api('tasks', 202, { ...payload, mode: 'url', url });
   assert.equal(article.status, 'queued');
-  for (const data of [article, (await api('tasks', 200)).data, (await api('tasks/' + article.id, 200)).data]) {
-    assert.ok(!JSON.stringify(data).includes(privatePart));
-  }
+  const listed = (await api('tasks', 200)).data.items.find(task => task.id === article.id);
+  for (const task of [article, listed, (await api('tasks/' + article.id, 200)).data]) assert.equal(task.input.url, url);
   await api('tasks/' + article.id + '/cancel', 403, {});
   assert.equal((await api('tasks/' + article.id, 200)).data.status, 'queued');
   await api('tasks/' + article.id + '/cancel', 200, {}, true);
-  const source = { ...payload, url: 'https://article.example/a?sig=' + privatePart };
-  await api('tasks/' + article.id + '/resume', 403, source);
+  const credentials = { apiKey, baseURL };
+  await api('tasks/' + article.id + '/resume', 403, credentials);
   assert.equal((await api('tasks/' + article.id, 200)).data.status, 'cancelled');
-  assert.equal((await api('tasks/' + article.id + '/resume', 202, source, true)).data.queuePosition, 1);
+  assert.equal((await api('tasks/' + article.id + '/resume', 202, credentials, true)).data.queuePosition, 1);
 });
 
 test('局域网微调及其续跑、取消都验证管理令牌', async t => {
