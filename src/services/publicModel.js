@@ -39,5 +39,40 @@
       redactProviderDetail(id, sensitive) === id;
   }
 
-  return { isPublicModel, redactProviderDetail, redactSecrets };
+  function parseUrlLines(value) {
+    return value.split(/\r\n|[\r\n]/).map(line => line.trim()).filter(Boolean).map(line => {
+      let valid = false;
+      if (/^https?:\/\/[^/\\\s]/i.test(line) && !/[\s\\]/.test(line)) {
+        try {
+          const url = new URL(line);
+          valid = Boolean(url.hostname && !url.username && !url.password);
+        } catch { /* Keep the invalid line for the batch result. */ }
+      }
+      return { line, valid };
+    });
+  }
+
+  function inboxTitle(item) {
+    if (item.podcastTitle || item.title) return item.podcastTitle || item.title;
+    if (item.mode === 'url') {
+      try { return new URL(item.url).hostname; } catch { return '文章链接'; }
+    }
+    return String(item.content || '').trim().slice(0, 44) || '未命名文章';
+  }
+
+  function inboxStatus(item) {
+    if (item.status === 'pending') return '待电脑接单';
+    if (item.status === 'claimed') return '电脑正在接单';
+    if (item.status === 'dismissed') return '已忽略';
+    switch (item.taskStatus) {
+      case 'queued': return item.queuePosition ? `排队第 ${item.queuePosition} 位` : '排队中';
+      case 'running': return item.stageLabel ? `生成中 · ${item.stageLabel}` : '生成中';
+      case 'completed': return '已完成';
+      case 'failed': return '生成失败';
+      case 'cancelled': return '已取消';
+      default: return '任务记录不可用';
+    }
+  }
+
+  return { isPublicModel, redactProviderDetail, redactSecrets, parseUrlLines, inboxTitle, inboxStatus };
 });

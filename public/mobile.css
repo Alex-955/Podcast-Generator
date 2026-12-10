@@ -190,6 +190,47 @@ body > main p {
   box-shadow: 0 1px 3px rgba(26, 25, 22, 0.08);
 }
 
+/* 手机收件箱 */
+.m-submit-card {
+  display: grid;
+  gap: 14px;
+  padding: 16px;
+  background: var(--bg-surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-lg);
+}
+.m-submit-card .m-section-head { margin: 0; }
+.m-input-modes { display: flex; gap: 4px; }
+.m-input-modes button, .m-send-btn, .m-record-play {
+  min-height: 40px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+}
+.m-input-modes button { color: var(--ink-muted); background: transparent; }
+.m-input-modes button[aria-pressed="true"], .m-record-play { color: var(--accent); background: var(--accent-soft); }
+.m-submit-card label { display: block; font-size: 13px; color: var(--ink-secondary); }
+.m-submit-card input, .m-submit-card textarea, .m-submit-card select {
+  display: block; width: 100%; margin-top: 4px; padding: 8px;
+  font: inherit; font-size: 16px; color: var(--ink-primary);
+  background: var(--bg-canvas); border: 1px solid var(--hairline-strong); border-radius: var(--radius-sm);
+}
+.m-submit-card textarea { resize: vertical; }
+.m-submit-card input + label { margin-top: 10px; }
+.m-submit-actions { display: flex; align-items: end; justify-content: space-between; gap: 8px; }
+.m-send-btn { color: white; background: var(--accent); }
+.m-send-btn:disabled { opacity: .55; }
+.m-inbox-note, .m-record-status { margin: 0; color: var(--ink-muted); font-size: 13px; overflow-wrap: anywhere; }
+.m-inbox-records { list-style: none; padding: 0; margin: 0; }
+.m-inbox-records li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--hairline); padding: 10px 0; }
+.m-inbox-records li > div { min-width: 0; }
+.m-record-title { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.m-record-play { flex-shrink: 0; }
+@media (max-width: 380px) {
+  .m-header .m-brand-badge { display: none; }
+  .m-header .m-view-tab { padding-inline: 9px; }
+}
+
 /* 主内容区 */
 .m-main {
   padding: 12px calc(14px + env(safe-area-inset-right)) 16px calc(14px + env(safe-area-inset-left));

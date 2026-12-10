@@ -30,9 +30,28 @@
     sentenceEls: [],
     userScrollingUntil: 0,
     disconnected: false,
+    inboxMode: 'url',
+    inboxSubmitting: false,
+    inboxTimer: null,
+    inboxRevision: 0,
   };
 
   const dom = {
+    tabInbox: document.getElementById('mTabInbox'),
+    viewInbox: document.getElementById('mViewInbox'),
+    inboxForm: document.getElementById('mInboxForm'),
+    modeUrl: document.getElementById('mModeUrl'),
+    modeText: document.getElementById('mModeText'),
+    urlFields: document.getElementById('mInboxUrlFields'),
+    textFields: document.getElementById('mInboxTextFields'),
+    urls: document.getElementById('mInboxUrls'),
+    articleTitle: document.getElementById('mInboxTitle'),
+    content: document.getElementById('mInboxContent'),
+    style: document.getElementById('mInboxStyle'),
+    send: document.getElementById('mInboxSend'),
+    result: document.getElementById('mInboxResult'),
+    records: document.getElementById('mInboxRecords'),
+    inboxEmpty: document.getElementById('mInboxEmpty'),
     tabLibrary: document.getElementById('mTabLibrary'),
     tabPlayer: document.getElementById('mTabPlayer'),
     viewLibrary: document.getElementById('mViewLibrary'),
@@ -108,10 +127,10 @@
     if (dom.authOverlay) dom.authOverlay.classList.add('hidden');
   }
 
-  async function companionFetch(url) {
+  async function companionFetch(url, options = {}) {
     let res;
     try {
-      res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+      res = await fetch(url, { ...options, credentials: 'same-origin', cache: 'no-store' });
     } catch {
       const err = new Error('网络已断开，无法连接电脑端随身听');
       err.isNetwork = true;
@@ -141,18 +160,133 @@
   }
 
   function switchView(nextView) {
-    state.view = nextView === 'player' ? 'player' : 'library';
-    const isPlayer = state.view === 'player';
-    dom.viewLibrary.classList.toggle('hidden', isPlayer);
-    dom.viewPlayer.classList.toggle('hidden', !isPlayer);
-    dom.tabLibrary.classList.toggle('is-active', !isPlayer);
-    dom.tabPlayer.classList.toggle('is-active', isPlayer);
-    dom.tabLibrary.setAttribute('aria-selected', String(!isPlayer));
-    dom.tabPlayer.setAttribute('aria-selected', String(isPlayer));
+    state.view = nextView;
+    const isPlayer = nextView === 'player';
+    for (const [name, tab, panel] of [['library', dom.tabLibrary, dom.viewLibrary],
+      ['player', dom.tabPlayer, dom.viewPlayer], ['inbox', dom.tabInbox, dom.viewInbox]]) {
+      panel.classList.toggle('hidden', nextView !== name);
+      tab.classList.toggle('is-active', nextView === name);
+      tab.setAttribute('aria-selected', String(nextView === name));
+    }
+    syncInboxVisibility();
     if (dom.dockExpandHint) {
       dom.dockExpandHint.textContent = isPlayer ? '节目单 ›' : '台词 ›';
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function setInboxMode(mode) {
+    state.inboxMode = mode;
+    dom.urlFields.classList.toggle('hidden', mode !== 'url');
+    dom.textFields.classList.toggle('hidden', mode !== 'text');
+    dom.modeUrl.setAttribute('aria-pressed', String(mode === 'url'));
+    dom.modeText.setAttribute('aria-pressed', String(mode === 'text'));
+  }
+
+  function renderInboxRecords(items) {
+    const { inboxTitle, inboxStatus } = window.InkCastPublicModel;
+    dom.inboxEmpty.textContent = items.length ? '' : '暂无投递记录';
+    dom.records.replaceChildren(...items.map(item => {
+      const row = document.createElement('li');
+      const body = document.createElement('div');
+      const title = document.createElement('p');
+      title.className = 'm-record-title';
+      title.textContent = inboxTitle(item);
+      const status = document.createElement('p');
+      status.className = 'm-record-status';
+      status.textContent = [inboxStatus(item), STYLE_LABELS[item.podcastStyle], item.errorMessage].filter(Boolean).join(' · ');
+      body.append(title, status);
+      row.appendChild(body);
+      if (item.taskStatus === 'completed' && item.podcastId) {
+        const play = document.createElement('button');
+        play.type = 'button';
+        play.className = 'm-record-play';
+        play.textContent = '收听';
+        play.addEventListener('click', () => {
+          switchView('player');
+          void selectEpisode(item.podcastId, { fallback: { id: item.podcastId, podcastTitle: inboxTitle(item) } });
+          void loadLibrary().catch(() => {});
+        });
+        row.appendChild(play);
+      }
+      return row;
+    }));
+  }
+
+  function stopInboxPolling() {
+    state.inboxRevision++;
+    window.clearTimeout(state.inboxTimer);
+  }
+
+  async function refreshInbox() {
+    stopInboxPolling();
+    if (document.hidden || state.view !== 'inbox' || state.disconnected) return;
+    const revision = state.inboxRevision;
+    let retry = false;
+    try {
+      const { items } = await companionFetch('/api/inbox');
+      if (revision !== state.inboxRevision) return;
+      renderInboxRecords(items);
+      retry = items.some(item => ['pending', 'claimed'].includes(item.status) || ['queued', 'running'].includes(item.taskStatus));
+    } catch (err) {
+      if (revision !== state.inboxRevision || err.status === 401) return;
+      dom.inboxEmpty.textContent = '暂时无法读取投递记录，正在重试…';
+      retry = true;
+    }
+    if (retry) state.inboxTimer = window.setTimeout(refreshInbox, 4000);
+  }
+
+  function syncInboxVisibility() {
+    if (state.view === 'inbox' && !document.hidden) void refreshInbox();
+    else stopInboxPolling();
+  }
+
+  async function submitInbox(event) {
+    event.preventDefault();
+    if (state.inboxSubmitting) return;
+    const mode = state.inboxMode;
+    const podcastStyle = dom.style.value || 'deep_dive';
+    const input = mode === 'url' ? dom.urls : dom.content;
+    const raw = input.value;
+    const title = dom.articleTitle.value.trim();
+    const rows = mode === 'url' ? window.InkCastPublicModel.parseUrlLines(raw)
+      : raw.trim() ? [{ line: raw.trim(), valid: true }] : [];
+    if (!rows.length) {
+      dom.result.textContent = mode === 'url' ? '请先粘贴文章链接' : '请先粘贴文章正文';
+      input.focus();
+      return;
+    }
+    const failed = [];
+    let reason = '';
+    state.inboxSubmitting = true;
+    dom.send.disabled = true;
+    dom.result.textContent = '正在投递…';
+    try {
+      for (const { line, valid } of rows) {
+        try {
+          if (!valid) throw new Error('链接格式无效');
+          if (state.disconnected) throw new Error('请重新配对');
+          const source = mode === 'url' ? { url: line } : { title, content: line };
+          await companionFetch('/api/inbox', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode, podcastStyle, ...source }) });
+        } catch (err) {
+          failed.push(line);
+          reason = err.message || '投递失败';
+        }
+      }
+      if (input.value === raw) {
+        if (mode === 'url') input.value = failed.join('\n');
+        else if (!failed.length) {
+          input.value = '';
+          if (dom.articleTitle.value.trim() === title) dom.articleTitle.value = '';
+        }
+      }
+      dom.result.textContent = `投递成功 ${rows.length - failed.length} 篇，失败 ${failed.length} 篇` + (reason ? `（${reason}）` : '');
+      await refreshInbox();
+    } finally {
+      dom.send.disabled = false;
+      state.inboxSubmitting = false;
+    }
   }
 
   function findCollection(collectionId) {
@@ -668,8 +802,8 @@
     updateMediaPositionState();
   }
 
-  async function selectEpisode(id, { autoplay = true } = {}) {
-    const episode = state.podcasts.find(item => item.id === id);
+  async function selectEpisode(id, { autoplay = true, fallback } = {}) {
+    const episode = state.podcasts.find(item => item.id === id) || fallback;
     if (!episode) return;
     const seq = ++state.detailSeq;
     const changed = state.currentDetailId !== id;
@@ -742,6 +876,13 @@
   }
 
   function bindEvents() {
+    dom.tabInbox.addEventListener('click', () => switchView('inbox'));
+    dom.inboxForm.addEventListener('submit', submitInbox);
+    dom.modeUrl.addEventListener('click', () => setInboxMode('url'));
+    dom.modeText.addEventListener('click', () => setInboxMode('text'));
+    document.addEventListener('visibilitychange', syncInboxVisibility);
+    window.addEventListener('pagehide', stopInboxPolling);
+    window.addEventListener('pageshow', syncInboxVisibility);
     dom.tabLibrary.addEventListener('click', () => switchView('library'));
     dom.tabPlayer.addEventListener('click', () => switchView('player'));
     dom.btnBackLibrary.addEventListener('click', () => switchView('library'));
@@ -847,6 +988,7 @@
       dom.btnRetryConnect.disabled = true;
       try {
         await loadLibrary({ autoSelectFirst: !state.currentDetailId });
+        syncInboxVisibility();
         showToast('已恢复随身听连接');
       } catch (err) {
         if (err.isNetwork) {

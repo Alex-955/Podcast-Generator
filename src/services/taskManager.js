@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
+const { redactCollectionText } = require('./collectionStore');
 const { atomicWrite } = require('./atomicWrite');
 const { extractArticle, assertValidUrl, assertSafeFetchTarget } = require('./extractor');
 const { generatePodcastScript, normalizePodcastStyle, PODCAST_STYLES } = require('./scriptEngine');
@@ -325,6 +326,37 @@ function createPodcastCatalog({ podcastsDir, collectionStore, adminToken, extraS
   return { listPodcasts, getPodcast, podcastDTO };
 }
 
+function storedTask(tasksDir, id, optional = false) {
+  checkId(id);
+  const file = path.join(tasksDir, id + '.json');
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+    if (optional) return;
+    throw httpError(404, '任务不存在');
+  }
+  const raw = fs.readFileSync(file, 'utf8');
+  try {
+    const task = JSON.parse(raw);
+    if (validTaskRecord(task, id)) return task;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (!optional) throw new Error('任务记录无效');
+}
+
+// Inbox polling must never run checkpoint or publication recovery.
+function readInboxTaskSummary(tasksDir, id, sensitive, queuePosition = null) {
+  const task = storedTask(tasksDir, id, true);
+  if (!task) return null;
+  const secrets = metadataSecrets(task, sensitive);
+  const text = value => typeof value === 'string' ? redactCollectionText(value, secrets) : null;
+  return {
+    taskStatus: task.status, stage: task.stage, stageLabel: text(task.progress.stageLabel),
+    queuePosition: task.status === 'queued' ? queuePosition : null,
+    podcastId: publicIdentifier(task.podcastId, SAFE_ID, secrets) ?? null,
+    podcastTitle: text(task.script?.podcastTitle), errorMessage: text(task.error?.message),
+  };
+}
+
 function createTaskManager({
   tasksDir, podcastsDir, cacheDir, extractor = extractArticle, scriptGenerator = generatePodcastScript,
   llmRequest, lookup, ttsSynthesizer = synthesizeDialogueScript, audioMerger = concatenateAudioFiles,
@@ -401,30 +433,13 @@ function createTaskManager({
     checkpointTimes.set(task.id, Date.parse(task.updatedAt));
   }
 
-  function storedTask(id, optional = false) {
-    checkId(id);
-    const file = path.join(tasksDir, id + '.json');
-    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
-      if (optional) return;
-      throw httpError(404, '任务不存在');
-    }
-    const raw = fs.readFileSync(file, 'utf8');
-    try {
-      const task = JSON.parse(raw);
-      if (validTaskRecord(task, id)) return task;
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-    }
-    if (!optional) throw new Error('任务记录无效');
-  }
-
   function resolvePublicationTask(taskId, podcastId) {
-    const task = storedTask(taskId, true);
+    const task = storedTask(tasksDir, taskId, true);
     if (task?.targetPodcastId === podcastId) return task;
   }
 
   function readTask(id, { startup = false, optional = false } = {}) {
-    const task = storedTask(id, optional);
+    const task = storedTask(tasksDir, id, optional);
     if (!task) return;
     const legacyStyle = task.script ? 'dialogue' : 'deep_dive';
     task.podcastStyle = normalizePodcastStyle(task.podcastStyle === undefined ? legacyStyle : task.podcastStyle);
@@ -657,7 +672,7 @@ function createTaskManager({
     const needsAccount = speech.provider.requiresAuth || speech.provider.getScopeHash;
     if (keys === undefined || needsAccount) {
       // A later edit may have been published by a different account than the initial task.
-      try { original = storedTask(meta.audioVersion == null ? id : meta.publicationTaskId); } catch { /* Imported archive. */ }
+      try { original = storedTask(tasksDir, meta.audioVersion == null ? id : meta.publicationTaskId); } catch { /* Imported archive. */ }
       if (needsAccount && (!speech.accountHash || original?.ttsAccountHash !== speech.accountHash ||
           original.status !== 'completed' || original.podcastId !== id ||
           (original.podcast?.audioVersion ?? null) !== (meta.audioVersion ?? null))) return;
@@ -835,7 +850,13 @@ function createTaskManager({
     return taskDTO(task);
   }
 
-  function createTask(payload = {}) {
+  function createTask(payload = {}, { inboxTaskId } = {}) {
+    if (inboxTaskId !== undefined) {
+      checkId(inboxTaskId);
+      if (fs.lstatSync(path.join(tasksDir, inboxTaskId + '.json'), { throwIfNoEntry: false })) {
+        throw httpError(409, '投递记录已有任务', 'INBOX_ALREADY_QUEUED');
+      }
+    }
     assertAcceptingTasks();
     const podcastStyle = normalizePodcastStyle(payload.podcastStyle);
     const sourceType = resolveSourceType(payload);
@@ -846,7 +867,7 @@ function createTaskManager({
     const speech = resolveSpeech(payload, creds);
     const source = getInput(payload);
     const task = {
-      id: randomUUID(), stage: 'extract', podcastStyle, sourceType, ...source, ...speech.settings,
+      id: inboxTaskId ?? randomUUID(), stage: 'extract', podcastStyle, sourceType, ...source, ...speech.settings,
       ttsAccountHash: speech.accountHash, ttsScopeHash: speech.scopeHash, script: null,
       progress: { ...stageProgress('extract'), completedSegments: 0, totalSegments: 0, cachedSegments: 0 },
       createdAt: now(), podcastId: null,
@@ -969,10 +990,14 @@ function createTaskManager({
   return {
     createTask, resynthesizePodcast, isPodcastEdit: id => Boolean(readTask(id).targetPodcastId),
     getTask: id => taskDTO(readTask(id)), listTasks, cancelTask, resumeTask, listPodcasts, getPodcast,
+    getInboxTaskSummary(id, sensitive) {
+      const index = queue.findIndex(entry => entry.task.id === id);
+      return readInboxTaskSummary(tasksDir, id, sensitive, index < 0 ? null : index + 1);
+    },
     listPodcastsReadOnly: () => listPodcasts({ reconcile: false }),
     getPodcastReadOnly: id => getPodcast(id, { reconcile: false }),
     reconcilePodcast, deletePodcast, shutdown,
   };
 }
 
-module.exports = { createTaskManager, createPodcastCatalog };
+module.exports = { createTaskManager, createPodcastCatalog, readInboxTaskSummary };

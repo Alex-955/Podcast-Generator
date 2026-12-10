@@ -4404,6 +4404,14 @@ button {
 .batch-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .batch-actions .field-select { width: auto; }
 .batch-actions .btn { flex: 1; }
+.inbox-panel { border-top: 1px solid var(--hairline); padding-top: 12px; }
+.inbox-panel .section-head { margin-bottom: 5px; }
+.inbox-auto { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-secondary); cursor: pointer; }
+.inbox-auto input { margin: 0; accent-color: var(--accent); }
+#inboxCount { color: var(--ink-muted); font-size: 12px; }
+.inbox-panel .queue-list:empty, .inbox-panel .queue-error:empty { display: none; }
+.inbox-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.inbox-actions .btn { min-height: 34px; }
 .queue-panel { padding: 16px; }
 .queue-panel .section-head { margin: 0; }
 .queue-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 24rem; overflow: auto; }
