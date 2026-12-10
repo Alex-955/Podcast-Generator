@@ -271,7 +271,7 @@ test('前端只公开指定的 GET/HEAD 文件，运行目录只通过音频路�
   for (const method of ['POST', 'OPTIONS']) assert.equal((await fetch(base + '/app.js', { method })).status, 404);
 });
 
-test('创建、单活冲突、取消、续跑、轮询成品、历史与外置静态音频', async () => {
+test('创建、排队、取消、续跑、轮询成品、历史与外置静态音频', async () => {
   const invalidStyle = '节目风格仅支持深度主讲（deep_dive）、轻松对谈（dialogue）或正反交锋（debate）';
   const tasksDir = path.join(publicDir, 'custom-data', 'tasks');
   const taskFiles = () => fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir) : [];
@@ -288,10 +288,16 @@ test('创建、单活冲突、取消、续跑、轮询成品、历史与外置�
   });
   const { data: task } = await request('tasks', 202, { ...payload, podcastStyle: ' DEBATE ', sourceType: 'image' });
   const route = 'tasks/' + task.id;
-  assert.equal(task.status, 'queued');
+  assert.equal(task.status, 'running');
   assert.equal(task.podcastStyle, 'debate');
   assert.equal(task.sourceType, 'image');
-  assert.equal((await request('tasks', 409, payload)).code, 'TASK_ALREADY_RUNNING');
+  const { data: waiting } = await request('tasks', 202, payload);
+  assert.equal(waiting.queuePosition, 1);
+  const listing = await request('tasks?limit=2', 200);
+  assert.equal(listing.success, true);
+  assert.deepEqual(listing.data.items.map(t => [t.id, t.status, t.queuePosition]),
+    [[task.id, 'running', null], [waiting.id, 'queued', 1]]);
+  assert.equal((await request('tasks/' + waiting.id + '/cancel', 200, {})).data.queuePosition, null);
   await request(route + '/resume', 409, {});
   assert.equal((await request(route + '/cancel', 200, {})).data.status, 'cancelled');
   await request(route + '/cancel', 409, {});
@@ -1450,10 +1456,70 @@ test('启动时隔离不完整或损坏的备份，其他任务运行期间仍�
   assert.equal(fs.existsSync(transaction), false);
 });
 
+test('任务列表仅返回脱敏摘要，队列满额、排队微调的局域网写权限通过 HTTP 生效', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'podcast-queue-http-'));
+  const podcastsDir = path.join(dir, 'podcasts');
+  const archive = path.join(podcastsDir, 'original');
+  fs.mkdirSync(archive, { recursive: true });
+  fs.writeFileSync(path.join(archive, 'meta.json'), JSON.stringify({ sentences: [] }));
+  fs.writeFileSync(path.join(archive, 'full_podcast.mp3'), makeMp3(2));
+  const token = 'offline-queue-admin';
+  const tts = { provider: 'minimax', apiKey: 'opaque-queue-voice', endpoint: 'https://offline-voice.example/tts' };
+  const local = await require('../server').startServer({
+    port: 0, publicDir, podcastsDir, dataDir: path.join(dir, 'data'), queueCapacity: 2,
+    isLoopbackRequest: () => false, adminToken: token,
+    scriptGenerator: ({ signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }),
+    ttsSynthesizer: () => assert.fail('排队微调不应启动'),
+  });
+  t.after(async () => { await local.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  async function api(route, status, body, admin = false) {
+    const res = await fetch('http://127.0.0.1:' + local.port + '/api/' + route, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json', ...(admin && { 'X-Admin-Token': token }) },
+      body: JSON.stringify(body),
+    });
+    assert.equal(res.status, status);
+    const text = await res.text();
+    for (const secret of [dir, token, apiKey, baseURL, tts.apiKey, tts.endpoint]) assert.ok(!text.includes(secret));
+    assert.doesNotMatch(text, /"(?:creds|adapterOptions|secrets|script|sourceContent|apiKey|appId|accessKey|endpoint|baseURL)":/i);
+    return JSON.parse(text);
+  }
+  assert.deepEqual(await api('tasks', 200), { success: true, data: { items: [] } });
+  const { data: active } = await api('tasks', 202, payload);
+  const { data: edit } = await api('podcasts/original/resynthesize', 202,
+    { tts, baseVersion: null, dialogue: [{ speaker: '小晓', text: '离线微调' }] }, true);
+  assert.equal(edit.targetPodcastId, 'original');
+  assert.equal(edit.queuePosition, 1);
+  assert.equal((await api('tasks', 409, payload)).code, 'QUEUE_FULL');
+  await api('tasks/' + edit.id + '/cancel', 403, {});
+  await api('tasks/' + edit.id + '/resume', 403, {});
+  assert.deepEqual((await api('tasks', 200)).data.items.map(t => [t.id, t.queuePosition]), [[active.id, null], [edit.id, 1]]);
+  assert.deepEqual((await api('tasks?limit=1', 200)).data.items.map(t => t.id), [active.id]);
+  for (const query of ['0', '-2', 'abc', '1.5', '1&limit=2']) await api('tasks?limit=' + query, 400);
+  assert.equal((await api('tasks/' + edit.id + '/cancel', 200, {}, true)).data.status, 'cancelled');
+  await api('tasks/' + edit.id + '/resume', 403, { tts });
+  assert.equal((await api('tasks/' + edit.id + '/resume', 202, { tts }, true)).data.queuePosition, 1);
+  await api('tasks/' + active.id + '/cancel', 403, {});
+  await api('tasks/' + edit.id + '/cancel', 200, {}, true);
+  const url = 'https://article.example/s?__biz=offline&mid=42&sn=edition';
+  const { data: article } = await api('tasks', 202, { ...payload, mode: 'url', url });
+  assert.equal(article.status, 'queued');
+  const listed = (await api('tasks', 200)).data.items.find(task => task.id === article.id);
+  for (const task of [article, listed, (await api('tasks/' + article.id, 200)).data]) assert.equal(task.input.url, url);
+  await api('tasks/' + article.id + '/cancel', 403, {});
+  assert.equal((await api('tasks/' + article.id, 200)).data.status, 'queued');
+  await api('tasks/' + article.id + '/cancel', 200, {}, true);
+  const credentials = { apiKey, baseURL };
+  await api('tasks/' + article.id + '/resume', 403, credentials);
+  assert.equal((await api('tasks/' + article.id, 200)).data.status, 'cancelled');
+  assert.equal((await api('tasks/' + article.id + '/resume', 202, credentials, true)).data.queuePosition, 1);
+});
+
 test('局域网微调及其续跑、取消都验证管理令牌', async t => {
   const calls = [];
   const taskManager = {
-    isPodcastEdit: () => true,
     resynthesizePodcast: id => { calls.push(id); return { id: 'edit', targetPodcastId: id }; },
     resumeTask: id => { calls.push(id); return { id }; },
     cancelTask: id => { calls.push(id); return { id }; },

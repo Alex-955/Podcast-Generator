@@ -158,6 +158,10 @@ function validTaskRecord(task, id) {
   return hasText(task.sourceContent) || (task.input.mode === 'url' && hasText(task.input.url));
 }
 
+function isPending(task) {
+  return task.status === 'queued' || task.status === 'running';
+}
+
 function containsSecrets(secrets, ...fields) {
   const activeSecrets = secrets.filter(value => typeof value === 'string').map(value => value.trim()).filter(Boolean);
   if (!activeSecrets.length) return false;
@@ -324,8 +328,11 @@ function createPodcastCatalog({ podcastsDir, collectionStore, adminToken, extraS
 function createTaskManager({
   tasksDir, podcastsDir, cacheDir, extractor = extractArticle, scriptGenerator = generatePodcastScript,
   llmRequest, lookup, ttsSynthesizer = synthesizeDialogueScript, audioMerger = concatenateAudioFiles,
-  collectionStore, adminToken, ttsProvider, getTtsProviderById = getTtsProvider,
+  collectionStore, adminToken, ttsProvider, getTtsProviderById = getTtsProvider, queueCapacity = 20,
 }) {
+  if (!Number.isInteger(queueCapacity) || queueCapacity < 1 || queueCapacity > 20) {
+    throw new RangeError('任务队列容量须为 1 到 20 的整数');
+  }
   const cache = createTtsCache(cacheDir);
   const storedSecrets = [
     ...llmSecrets({}, {}, { includeDefaultBase: false }),
@@ -336,6 +343,10 @@ function createTaskManager({
     podcastsDir, collectionStore, adminToken, extraSecrets: [cacheDir, tasksDir].map(filterSensitivePath),
   });
   let active = null;
+  let draining;
+  const queue = [];
+  // Index checkpoint times only. Polling the list need not read every archived script.
+  const checkpointTimes = new Map();
   let closing;
 
   function resolveSpeech(payload, creds, task) {
@@ -378,7 +389,7 @@ function createTaskManager({
   function save(task, publishedPodcast) {
     task.updatedAt = now();
     const sensitive = metadataSecrets(task, storedSecrets);
-    const dto = toDTO(task, sensitive, publishedPodcast);
+    const dto = toDTO(task, { sensitive, publishedPodcast });
     const { mode, url } = task.input;
     const input = { ...dto.input, mode };
     // Restarting the extractor requires the original article URL, including any article signature.
@@ -387,6 +398,7 @@ function createTaskManager({
       ttsScopeHash: task.ttsScopeHash, ttsAccountHash: task.ttsAccountHash, sourceContent: task.sourceContent,
       script: task.script, ...(task.clearPending && { clearPending: true }) };
     atomicWrite(path.join(tasksDir, task.id + '.json'), JSON.stringify(record));
+    checkpointTimes.set(task.id, Date.parse(task.updatedAt));
   }
 
   function storedTask(id, optional = false) {
@@ -411,12 +423,13 @@ function createTaskManager({
     if (task?.targetPodcastId === podcastId) return task;
   }
 
-  function readTask(id, { startup = false } = {}) {
-    const task = storedTask(id);
+  function readTask(id, { startup = false, optional = false } = {}) {
+    const task = storedTask(id, optional);
+    if (!task) return;
     const legacyStyle = task.script ? 'dialogue' : 'deep_dive';
     task.podcastStyle = normalizePodcastStyle(task.podcastStyle === undefined ? legacyStyle : task.podcastStyle);
-    if (!task.targetPodcastId && !SOURCE_TYPES.has(task.sourceType)) task.sourceType = inferSourceType(task.input.mode);
-    if (['queued', 'running'].includes(task.status) && active?.task.id !== id) {
+    if (!SOURCE_TYPES.has(task.sourceType)) task.sourceType = task.targetPodcastId ? null : inferSourceType(task.input.mode);
+    if (isPending(task) && !scheduledTasks().some(item => item.id === id)) {
       task.status = 'failed';
       task.error = {
         stage: task.stage, retryable: true, failedSegmentIndex: null,
@@ -446,7 +459,8 @@ function createTaskManager({
     const id = path.basename(entry.name, '.json');
     if (!entry.isFile() || !entry.name.endsWith('.json') || !SAFE_ID.test(id)) continue;
     try {
-      readTask(id, { startup: true });
+      const task = readTask(id, { startup: true });
+      checkpointTimes.set(id, Date.parse(task.updatedAt || task.createdAt) || 0);
     } catch {
       console.warn('启动恢复时跳过了一条无法读取的任务记录');
     }
@@ -501,12 +515,11 @@ function createTaskManager({
     checkId(id);
     const dir = path.join(podcastsDir, id);
     const taskFile = path.join(tasksDir, id + '.json');
-    if (active) {
-      const { id: activeId, podcastId, targetPodcastId } = active.task;
-      if (activeId === id || podcastId === id || targetPodcastId === id ||
+    for (const { id: taskId, podcastId, targetPodcastId } of scheduledTasks()) {
+      if (taskId === id || podcastId === id || targetPodcastId === id ||
           (targetPodcastId && sameFileSystemResource(dir, path.join(podcastsDir, targetPodcastId))) ||
-          sameFileSystemResource(dir, path.join(podcastsDir, activeId)) ||
-          sameFileSystemResource(taskFile, path.join(tasksDir, activeId + '.json')) ||
+          sameFileSystemResource(dir, path.join(podcastsDir, taskId)) ||
+          sameFileSystemResource(taskFile, path.join(tasksDir, taskId + '.json')) ||
           (typeof podcastId === 'string' && SAFE_ID.test(podcastId) &&
             sameFileSystemResource(dir, path.join(podcastsDir, podcastId)))) {
         throw httpError(409, '当前播客正在生成中，请先取消后再删除');
@@ -536,12 +549,15 @@ function createTaskManager({
     const hasCollectionData = Boolean(collectionStore?.hasPodcastData?.(collectionPodcastId));
     if (!hasValidPodcast && !hasValidTask && !hasCollectionData) throw httpError(404, '播客不存在');
     if (directory && (hasValidPodcast || hasValidTask)) fs.rmSync(dir, { recursive: true });
-    if (hasValidTask) fs.unlinkSync(taskFile);
+    if (hasValidTask) {
+      fs.unlinkSync(taskFile);
+      checkpointTimes.delete(id);
+    }
     collectionStore?.removePodcast(collectionPodcastId);
     return { id, deleted: true };
   }
 
-  function toDTO(task, sensitive = metadataSecrets(task, storedSecrets), publishedPodcast) {
+  function toDTO(task, { sensitive = metadataSecrets(task, storedSecrets), publishedPodcast, summary = false } = {}) {
     const { id, status, stage, input, progress, script, error } = task;
     const podcastId = publicIdentifier(task.podcastId, SAFE_ID, sensitive) ?? null;
     return {
@@ -563,7 +579,7 @@ function createTaskManager({
       hasScript: Boolean(script),
       podcastTitle: redactScriptField(script?.podcastTitle, sensitive) || '',
       summary: redactScriptField(script?.summary, sensitive) || '', podcastId,
-      podcast: status === 'completed' && podcastId ? (publishedPodcast ?? getPodcast(podcastId)) : null,
+      podcast: !summary && status === 'completed' && podcastId ? (publishedPodcast ?? getPodcast(podcastId)) : null,
       error: error && typeof error === 'object' && !Array.isArray(error) ? {
         stage: typeof error.stage === 'string' && Object.hasOwn(STAGES, error.stage) ? error.stage : undefined,
         message: redactScriptField(error.message, sensitive), retryable: Boolean(error.retryable),
@@ -573,10 +589,47 @@ function createTaskManager({
     };
   }
 
-  function assertIdle(targetPodcastId) {
-    if (!active) return;
-    if (targetPodcastId) reconcilePodcast(targetPodcastId);
-    throw httpError(409, '当前已有任务正在生成，请等待完成或先取消当前任务', 'TASK_ALREADY_RUNNING');
+  function scheduledTasks() {
+    const waiting = queue.map(entry => entry.task);
+    return active ? [active.task, ...waiting] : waiting;
+  }
+
+  function assertCapacity() {
+    if ((active ? 1 : 0) + queue.length >= queueCapacity) {
+      throw httpError(409, '任务队列已满，请等一篇完成后再添加', 'QUEUE_FULL');
+    }
+  }
+
+  function assertNoScheduledEdit(id) {
+    const dir = path.join(podcastsDir, id);
+    for (const task of scheduledTasks()) {
+      if (task.targetPodcastId && isPending(task) &&
+          (task.targetPodcastId === id || sameFileSystemResource(dir, path.join(podcastsDir, task.targetPodcastId)))) {
+        throw httpError(409, '这期播客已有微调任务，请等待完成或先取消任务', 'TASK_ALREADY_RUNNING');
+      }
+    }
+  }
+
+  function taskDTO(task, { summary = false } = {}) {
+    const index = task.status === 'queued' ? queue.findIndex(entry => entry.task.id === task.id) : -1;
+    return { ...toDTO(task, { summary }), queuePosition: index < 0 ? null : index + 1 };
+  }
+
+  function listTasks({ limit = 20 } = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new InputError('limit 必须为正整数');
+    const live = scheduledTasks().filter(isPending);
+    const items = live.slice(0, limit).map(task => taskDTO(task, { summary: true }));
+    if (items.length < limit) {
+      const liveIds = new Set(live.map(task => task.id));
+      const recent = [...checkpointTimes].sort((a, b) => b[1] - a[1]);
+      for (const [id] of recent) {
+        if (liveIds.has(id)) continue;
+        const task = readTask(id, { optional: true });
+        if (task) items.push(taskDTO(task, { summary: true }));
+        if (items.length === limit) break;
+      }
+    }
+    return { items };
   }
 
   function assertAcceptingTasks() {
@@ -637,12 +690,14 @@ function createTaskManager({
     }
     try {
       signal.throwIfAborted();
+      task.status = 'running';
+      task.progress.message = STAGES[task.stage][1];
+      const previous = task.targetPodcastId && targetMetadata(podcastId);
+      if (previous) assertPodcastVersion(previous.audioVersion, task.baseVersion);
       if (task.clearPending) {
         clearAudio(workDir);
         delete task.clearPending;
       }
-      const previous = task.targetPodcastId && targetMetadata(podcastId);
-      task.status = 'running';
       if (!task.sourceContent && !task.script) {
         enter('extract');
         const article = await extractor({ url: task.input.url }, { signal });
@@ -729,57 +784,74 @@ function createTaskManager({
         finish();
       }
     } catch (error) {
-      // An immediate resume owns the new checkpoint while this cancelled run drains.
-      if (active?.task !== task || active.interruptedForShutdown) return;
+      // Cancel and shutdown already checkpointed this run. A queued resume may own its ID now.
+      if (signal.aborted) return;
       if (task.targetPodcastId && task.stage === 'done') {
         task.stage = 'merge';
         task.podcastId = null;
         Object.assign(task.progress, stageProgress('merge'));
       }
-      if (signal.aborted || error.name === 'AbortError') {
+      if (error.name === 'AbortError') {
         task.status = 'cancelled';
         task.error = null;
       } else {
         task.status = 'failed';
         task.error = {
           stage: task.stage, message: redactProviderDetail(error.path ? '本地文件读写失败' : error.message, scriptSecrets),
-          retryable: error.retryable !== false, failedSegmentIndex: error.segmentIndex ?? null,
+          retryable: error.retryable !== false && error.code !== 'PODCAST_VERSION_CONFLICT', failedSegmentIndex: error.segmentIndex ?? null,
         };
       }
       save(task);
     }
   }
 
-  function start(task, creds, speech) {
+  function claimSlot(entry) {
+    return { task: entry.task, controller: new AbortController() };
+  }
+
+  async function drainQueue(entry) {
+    while (entry) {
+      try {
+        await runPipeline(entry.task, entry.creds, entry.speech, active.controller.signal);
+      } catch {
+        console.error('任务状态写入失败，请检查数据目录');
+      }
+      entry = queue.shift();
+      active = entry ? claimSlot(entry) : null;
+    }
+  }
+
+  function schedule(task, creds, speech) {
+    task.status = active ? 'queued' : 'running';
+    task.error = null;
+    task.progress.message = active ? '排队中，等待前面的任务完成' : STAGES[task.stage][1];
     save(task);
-    const controller = new AbortController();
-    // Resume may arrive before the cancelled provider has closed its stream.
-    const ready = active?.finished || new Promise(resolve => setImmediate(resolve));
-    const run = { task, controller };
-    active = run;
-    run.finished = ready.then(() => runPipeline(task, creds, speech, controller.signal))
-      .catch(() => console.error('任务状态写入失败，请检查数据目录'))
-      .finally(() => { if (active === run) active = null; });
-    return toDTO(task);
+    const entry = { task, creds, speech };
+    if (active) queue.push(entry);
+    else {
+      active = claimSlot(entry);
+      draining = Promise.resolve().then(() => drainQueue(entry));
+    }
+    return taskDTO(task);
   }
 
   function createTask(payload = {}) {
     assertAcceptingTasks();
     const podcastStyle = normalizePodcastStyle(payload.podcastStyle);
     const sourceType = resolveSourceType(payload);
-    assertIdle();
+    assertCapacity();
     const creds = getCredentials(payload);
     if (!creds.apiKey) throw new InputError('缺少 API Key，请先配置后再生成');
     validateLlmSettings(payload, creds);
     const speech = resolveSpeech(payload, creds);
     const source = getInput(payload);
     const task = {
-      id: randomUUID(), status: 'queued', stage: 'extract', podcastStyle, sourceType, ...source, ...speech.settings,
+      id: randomUUID(), stage: 'extract', podcastStyle, sourceType, ...source, ...speech.settings,
       ttsAccountHash: speech.accountHash, ttsScopeHash: speech.scopeHash, script: null,
-      progress: { ...stageProgress('extract'), message: '等待生成', completedSegments: 0, totalSegments: 0, cachedSegments: 0 },
-      createdAt: now(), podcastId: null, error: null,
+      progress: { ...stageProgress('extract'), completedSegments: 0, totalSegments: 0, cachedSegments: 0 },
+      createdAt: now(), podcastId: null,
     };
-    return start(task, creds, speech);
+    return schedule(task, creds, speech);
   }
 
   function resynthesizePodcast(podcastId, payload = {}) {
@@ -793,7 +865,8 @@ function createTaskManager({
     const previous = targetMetadata(podcastId);
     const source = podcastDTO(podcastId, previous);
     assertPodcastVersion(source.audioVersion, payload.baseVersion);
-    assertIdle();
+    assertNoScheduledEdit(podcastId);
+    assertCapacity();
     const creds = {};
     const speech = resolveSpeech(payload, creds, previous);
     const sensitive = metadataSecrets(previous, [...storedSecrets, ...speech.secrets]);
@@ -803,41 +876,47 @@ function createTaskManager({
     }
     const script = sanitizeScript({ ...source, dialogue }, sensitive);
     const task = {
-      id: randomUUID(), status: 'queued', stage: 'tts', targetPodcastId: podcastId, baseVersion: source.audioVersion ?? null,
+      id: randomUUID(), stage: 'tts', targetPodcastId: podcastId, baseVersion: source.audioVersion ?? null,
       script, podcastStyle: source.podcastStyle, sourceType: source.sourceType, ...speech.settings,
       ttsAccountHash: speech.accountHash, ttsScopeHash: speech.scopeHash,
       input: { mode: 'text', title: script.podcastTitle, contentLength: dialogue.reduce((sum, line) => sum + line.text.length, 0),
         sourceTruncated: source.sourceTruncated },
-      progress: { ...stageProgress('tts'), message: '准备重合成微调剧本', totalSegments: dialogue.length, completedSegments: 0, cachedSegments: 0 },
-      createdAt: now(), podcastId: null, error: null,
+      progress: { ...stageProgress('tts'), totalSegments: dialogue.length, completedSegments: 0, cachedSegments: 0 },
+      createdAt: now(), podcastId: null,
     };
-    return start(task, creds, speech);
+    return schedule(task, creds, speech);
   }
 
   function cancelTask(id) {
     const task = readTask(id);
-    if (active?.task.id !== id || !['queued', 'running'].includes(task.status)) throw httpError(409, '任务已结束');
-    active.controller.abort();
-    active.task.status = 'cancelled';
-    active.task.error = null;
-    save(active.task);
-    return toDTO(active.task);
+    if (!isPending(task)) throw httpError(409, '任务已结束');
+    const index = queue.findIndex(entry => entry.task.id === id);
+    task.status = 'cancelled';
+    task.error = null;
+    task.progress.message = '任务已取消';
+    save(task);
+    if (index >= 0) queue.splice(index, 1);
+    else {
+      active.task.status = 'cancelled';
+      active.controller.abort();
+    }
+    return taskDTO(task);
   }
 
   function resumeTask(id, payload = {}) {
     assertAcceptingTasks();
     const requestedStyle = payload.podcastStyle === undefined ? undefined : normalizePodcastStyle(payload.podcastStyle);
     const task = readTask(id);
-    const drainingSameTask = active?.task.id === id && active.controller.signal.aborted;
-    if (!drainingSameTask) assertIdle(task.targetPodcastId);
     if (!['failed', 'cancelled'].includes(task.status)) throw httpError(409, '当前任务状态无法续跑');
     const podcastStyle = requestedStyle ?? task.podcastStyle;
     const styleChanged = podcastStyle !== task.podcastStyle;
     if (task.targetPodcastId) {
       const previous = getPodcast(task.targetPodcastId);
       assertPodcastVersion(previous.audioVersion, task.baseVersion);
+      assertNoScheduledEdit(task.targetPodcastId);
       if (styleChanged) throw new InputError('微调剧本时不能切换节目风格');
     }
+    assertCapacity();
     const needsScript = !task.script || styleChanged;
     if (styleChanged && !validTaskRecord({ ...task, script: null }, id)) {
       throw new InputError('任务缺少可重新生成的原文，无法切换节目风格');
@@ -854,46 +933,42 @@ function createTaskManager({
     const scriptChanged = !styleChanged && sanitizeTaskScript(task,
       metadataSecrets(task, [...speech.secrets, creds.baseURL, ...[workDir, cacheDir, tasksDir].map(filterSensitivePath)]));
     if (styleChanged || scriptChanged || speech.changed || task.clearPending) {
-      clearAudio(workDir);
-      // A cancelled adapter may still publish its last write before it drains.
-      // Persist the second cleanup across a process restart as well.
-      task.clearPending = Boolean(drainingSameTask);
+      // Wait for a draining adapter before invalidating its files. Keep this flag across restarts.
+      task.clearPending = Boolean(active);
+      if (!task.clearPending) clearAudio(workDir);
     }
     Object.assign(task, speech.settings, { ttsAccountHash: speech.accountHash, ttsScopeHash: speech.scopeHash, podcastStyle });
-    task.status = 'running';
-    task.error = null;
-    return start(task, creds, speech);
+    return schedule(task, creds, speech);
   }
 
   function shutdown({ timeoutMs = 5000 } = {}) {
     if (closing) return closing;
     const run = active;
     if (!run) return (closing = Promise.resolve());
-    const { task, controller, finished } = run;
     const wait = new AbortController();
-    closing = Promise.race([finished, delay(timeoutMs, undefined, { ref: false, signal: wait.signal })])
+    closing = Promise.race([draining, delay(timeoutMs, undefined, { ref: false, signal: wait.signal })])
       .finally(() => wait.abort());
-    if (task.status === 'queued' || task.status === 'running') {
-      run.interruptedForShutdown = true;
-      task.status = 'failed';
-      task.error = {
-        stage: task.stage, retryable: true, failedSegmentIndex: null,
+    for (const { task: pending } of [run, ...queue.splice(0)]) {
+      if (!isPending(pending)) continue;
+      pending.status = 'failed';
+      pending.error = {
+        stage: pending.stage, retryable: true, failedSegmentIndex: null,
         message: '服务已关闭，上次生成被中断，可点击「从断点继续生成」恢复',
       };
+      pending.progress.message = pending.error.message;
       try {
-        save(task);
+        save(pending);
       } catch {
         console.error('关闭时未能保存任务状态，请检查数据目录');
-      } finally {
-        controller.abort();
       }
     }
+    run.controller.abort();
     return closing;
   }
 
   return {
     createTask, resynthesizePodcast, isPodcastEdit: id => Boolean(readTask(id).targetPodcastId),
-    getTask: id => toDTO(readTask(id)), cancelTask, resumeTask, listPodcasts, getPodcast,
+    getTask: id => taskDTO(readTask(id)), listTasks, cancelTask, resumeTask, listPodcasts, getPodcast,
     listPodcastsReadOnly: () => listPodcasts({ reconcile: false }),
     getPodcastReadOnly: id => getPodcast(id, { reconcile: false }),
     reconcilePodcast, deletePodcast, shutdown,
