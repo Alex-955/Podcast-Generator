@@ -564,6 +564,13 @@
       }
     }
 
+    function duckBgm(rampSeconds) {
+      const now = audioCtx.currentTime;
+      bgmGain.gain.cancelScheduledValues(now);
+      bgmGain.gain.setValueAtTime(Math.max(0.0001, bgmGain.gain.value), now);
+      bgmGain.gain.linearRampToValueAtTime(BGM_DUCK_GAIN, now + rampSeconds);
+    }
+
     // Follow media time so pauses, buffering, playback speed and scrubbing move
     // the hand-off with the recorded audio instead of a wall-clock timeout.
     function syncRecordedBed(currentTime) {
@@ -575,7 +582,10 @@
       }
       if (recordedBedRequest?.style === bgmMode && recordedBedRequest.token === playToken) return;
       recordedBedRequest = { style: bgmMode, token: playToken };
-      if (bgmSource && bgmSource.buffer === bgmBuffers.get(bgmMode)) return;
+      if (bgmSource && bgmSource.buffer === bgmBuffers.get(bgmMode)) {
+        duckBgm(0.35);
+        return;
+      }
       return startBgmAtGain(bgmMode, BGM_DUCK_GAIN, 0.4, playToken, recordedBedRequest);
     }
 
@@ -620,10 +630,7 @@
         // Start ducking slightly before voices enter at 2.3s
         introTimer = window.setTimeout(() => {
           if (token !== playToken || !audioCtx || !bgmGain) return;
-          const now = audioCtx.currentTime;
-          bgmGain.gain.cancelScheduledValues(now);
-          bgmGain.gain.setValueAtTime(Math.max(0.0001, bgmGain.gain.value), now);
-          bgmGain.gain.linearRampToValueAtTime(BGM_DUCK_GAIN, now + 0.85);
+          duckBgm(0.85);
         }, Math.max(0, INTRO_DURATION_MS - 350));
 
         introStartTimer = window.setTimeout(() => {
@@ -643,10 +650,7 @@
         if (!bgmSource) {
           startBgmAtGain(bgmMode, BGM_DUCK_GAIN, 0.4, token);
         } else if (audioCtx && bgmGain) {
-          const now = audioCtx.currentTime;
-          bgmGain.gain.cancelScheduledValues(now);
-          bgmGain.gain.setValueAtTime(Math.max(0.0001, bgmGain.gain.value), now);
-          bgmGain.gain.linearRampToValueAtTime(BGM_DUCK_GAIN, now + 0.35);
+          duckBgm(0.35);
         }
       }
 
@@ -728,6 +732,7 @@
 
       if (bgmMode === 'off') {
         if (phase === 'intro' || phase === 'outro') {
+          playToken += 1;
           clearTimers();
           stopBgmImmediate();
           if (phase === 'intro' && audioEl?.src) {
@@ -743,7 +748,10 @@
         return bgmMode;
       }
 
-      if (phase === 'playing' && firstSentenceStart() > 0) {
+      if (phase === 'intro' && introStartTimer === null) {
+        // Let the newly selected buffer start the full prelude when it is ready.
+        await requestPlay();
+      } else if (phase === 'playing' && firstSentenceStart() > 0) {
         await syncRecordedBed(audioEl.currentTime);
       } else if (phase === 'playing' || phase === 'intro' || phase === 'outro') {
         const target = phase === 'intro' ? BGM_INTRO_GAIN : phase === 'outro' ? BGM_OUTRO_GAIN : BGM_DUCK_GAIN;

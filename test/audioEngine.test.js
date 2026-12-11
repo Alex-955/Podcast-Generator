@@ -17,7 +17,8 @@ function player(firstSentenceStart, { render = async () => ({}) } = {}) {
       value: 0, ramps: [],
       setValueAtTime(value) { this.value = value; },
       linearRampToValueAtTime(value, time) { this.ramps.push([value, time]); },
-      exponentialRampToValueAtTime() {}, setTargetAtTime() {}, cancelScheduledValues() {},
+      exponentialRampToValueAtTime() {}, setTargetAtTime() {},
+      cancelScheduledValues(time) { this.ramps = this.ramps.filter(([, at]) => at < time); },
     };
   }
   function node(extra = {}) {
@@ -147,3 +148,56 @@ test('无录制片头时仍先播放 2.3 秒内置前奏，关闭配乐则直接
   assert.equal(quiet.sources.length, 0);
   assert.equal(quiet.timers.size, 0);
 });
+
+test('尾奏期间点字幕回听会撤销尾奏淡出并恢复正文配乐音量', async () => {
+  const { engine, media, sources, timers, tick } = player(2.184);
+  await engine.seekAndPlay(8);
+  await settle();
+  media.ended = true;
+  media.paused = true;
+  engine.handleAudioEnded();
+  const gain = sources[0].gain;
+  assert.equal(engine.getPhase(), 'outro');
+  assert.equal(gain.ramps.at(-1)[0], 0.0001);
+
+  media.ended = false; // Seeking away from the end clears HTMLMediaElement.ended.
+  await engine.seekAndPlay(4);
+  await settle();
+  assert.equal(engine.getPhase(), 'playing');
+  assert.equal(timers.size, 0);
+  assert.equal(sources.length, 1);
+  assert.deepEqual(gain.ramps, [[0.105, 0.35]]);
+  tick(5);
+  assert.equal(gain.ramps.length, 1);
+});
+
+for (const firstReady of ['warm', 'airy']) {
+  test('旧节目前奏准备期间切换风格，' + firstReady + ' 先就绪也会完整播放选中的前奏', async () => {
+    const pending = [];
+    const playerState = player(0, { render: () => new Promise(resolve => pending.push(resolve)) });
+    const { engine, media, sources, timers, fireTimer } = playerState;
+    const playing = engine.requestPlay();
+    await settle();
+    const switching = engine.setBgmMode('airy');
+    await settle();
+    assert.equal(pending.length, 2);
+    const [warmReady, airyReady] = pending;
+    if (firstReady === 'warm') warmReady({ style: 'warm' });
+    else airyReady({ style: 'airy' });
+    await settle();
+    assert.equal(media.paused, true);
+    if (firstReady === 'warm') airyReady({ style: 'airy' });
+    else warmReady({ style: 'warm' });
+    await Promise.all([playing, switching]);
+    assert.equal(engine.getPhase(), 'intro');
+    assert.equal(media.paused, true);
+    assert.equal(sources.length, 1);
+    assert.equal(sources[0].buffer.style, 'airy');
+    assert.equal(timers.size, 2);
+    fireTimer(1950);
+    assert.equal(media.paused, true);
+    fireTimer(2300);
+    assert.equal(engine.getPhase(), 'playing');
+    assert.equal(media.paused, false);
+  });
+}
