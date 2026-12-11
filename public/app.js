@@ -48,7 +48,7 @@
     ignoredUpdateVersion: 'ai_podcast_ignored_update_version',
   };
 
-  const DEFAULT_APP_VERSION = '1.1.1';
+  const DEFAULT_APP_VERSION = '1.2.0';
   const OFFICIAL_DOWNLOAD_URL = 'https://podcast.ai955.xyz/#onboarding';
   const OFFICIAL_RELEASE_URL = 'https://github.com/Alex-955/Podcast-Generator/releases/latest';
   const WELCOME_SAMPLE_META = [

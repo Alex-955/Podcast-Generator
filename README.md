@@ -1,18 +1,18 @@
 # 拾声集（InkCast）· 双人对话播客生成器
 
-把网页长文、微信公众号文章，或者手机里截下的长图笔记，一键变成**主持人阿泽 × 嘉宾小晓**像朋友聊天一样的双人对话播客——带完整纯人声 MP3、同步高亮字幕，还有温暖克制的播音质感。
+把网页长文、微信公众号文章，或者手机里截下的长图笔记，一键变成**主持人阿泽 × 嘉宾小晓**像朋友聊天一样的双人对话播客——带完整 MP3、同步高亮字幕，还有温暖克制的播音质感。
 
-## 下载 v1.1.1 桌面正式版
+## 下载 v1.2.0 桌面版
 
 桌面安装包自带运行环境，双击即可使用，无需安装 Node.js。按电脑型号下载对应文件。
 
 | 系统 | 安装包 |
 | --- | --- |
-| macOS · Apple Silicon（M 系列） | [InkCast-v1.1.1-mac-arm64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-mac-arm64.dmg) |
-| macOS · Intel | [InkCast-v1.1.1-mac-x64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-mac-x64.dmg) |
-| Windows · x64 | [InkCast-v1.1.1-win-x64-setup.exe](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-win-x64-setup.exe) |
-| 跨平台便携版 · ZIP（需 Node.js 22+） | [InkCast-v1.1.1-portable.zip](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-portable.zip) |
-| 跨平台便携版 · tar.gz（需 Node.js 22+） | [InkCast-v1.1.1-portable.tar.gz](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.1.1/InkCast-v1.1.1-portable.tar.gz) |
+| macOS · Apple Silicon（M 系列） | [InkCast-v1.2.0-mac-arm64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.2.0/InkCast-v1.2.0-mac-arm64.dmg) |
+| macOS · Intel | [InkCast-v1.2.0-mac-x64.dmg](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.2.0/InkCast-v1.2.0-mac-x64.dmg) |
+| Windows · x64 | [InkCast-v1.2.0-win-x64-setup.exe](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.2.0/InkCast-v1.2.0-win-x64-setup.exe) |
+| 跨平台便携版 · ZIP（需 Node.js 22+） | [InkCast-v1.2.0-portable.zip](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.2.0/InkCast-v1.2.0-portable.zip) |
+| 跨平台便携版 · tar.gz（需 Node.js 22+） | [InkCast-v1.2.0-portable.tar.gz](https://github.com/Alex-955/Podcast-Generator/releases/download/v1.2.0/InkCast-v1.2.0-portable.tar.gz) |
 
 <a id="first-launch"></a>
 
@@ -41,10 +41,12 @@
 - **三种方式轻松导入**：贴入网页 / 公众号文章链接、直接粘贴文字，或上传多张长截图自动识字；生成前支持预览文稿和 **「AI 纠错润色」**（分段并发提速，自动剔除首尾作者编辑与底部版权/关注杂讯并整理错别字）。
 - **AI 智能推荐风格，三种节目节奏听着不吵不尬**：
   - 解析或预览文稿后，后台静默结合文章内容自动推荐更匹配的节目风格与理由（仍可手动自由切换）；
-  - **深度主讲（7:3，默认）**：小晓深度拆解干货，阿泽自然插话追问与总结；
+  - **深度主讲（7:3，默认）**：按原文篇幅分档安排节目长度；每期随机由阿泽或小晓主讲，另一位追问、补充；
   - **轻松对谈（5:5）**：两人你一言我一语轻快聊完，适合随笔与观点随聊；
   - **正反交锋（5:5）**：阿泽还原原文观点，小晓用反例和追问探讨成立条件；
   - 语音合成前会自动把 `1972 年`、`80 年代` 与 `1080P` 等规格数字转成顺口读法（字幕保留原文），并为 MiniMax 内置常见多音字词典纠偏。
+- **多篇排队**：可以一次粘贴多行文章链接，按顺序加入队列。在生成一篇时，也可以继续投下一篇。
+- **翻页片头与逐句停顿**：轻轻翻页后，Rhodes 电钢琴引出开场。对话根据上下文采用三档句间停顿。
 - **剧本逐句微调**：在播客详情里修改台词或说话人后重新合成，未改动句可秒级复用已有缓存。
 - **导入旧版便携播客**：桌面菜单「数据」可打开数据目录、打开播客音频目录，或选取旧版便携根目录及其中的 `public/podcasts` 导入节目。同名播客会跳过，原文件继续保留。
 - **模型和音色随你挑，自带原生从容语速**：右上角点开 **「模型与语音」**，即可接入 DeepSeek、Kimi、豆包、通义千问、小米 MiMo、硅基流动等大模型；配音支持 **MiniMax Speech**、**火山引擎豆包语音 V3** 与免费的 **Microsoft Edge**，提供 **「从容聊天（推荐）/ 标准明快」** 两档合成原生控速，保持原声音质不失真。
@@ -92,7 +94,9 @@
 2. 切到 **「语音合成」** 标签页（可直接用免费的 Edge 快速试听，想体验真人大白话聊天感建议选 **MiniMax** 或 **火山引擎豆包语音** 并挑一对音色）；
 3. 回到主页选 **「链接 / 正文 / 识图」**（或者直接点下方内置示例体验），点 **「开始生成双人播客」**，几十秒到两分钟后就能一边看字幕一边听了。
 
-### 3. 手机在同一 Wi-Fi 下一起听
+### 3. 手机在同一 Wi-Fi 下投递和收听
+
+电脑端打开「手机随身听」并开启配对。手机扫码后，在「投递文章」里贴链接或正文；保持电脑工作台可见，它会默认用电脑上配置的模型和语音自动接单入队。手机无需填写密钥，可以查看进度，完成后直接收听。
 
 使用便携包或源码版时，电脑和手机连着同一个路由器，用下面任意一条命令启动，手机浏览器打开终端里打印出的局域网地址（`http://192.168.x.x:...`）即可收听：
 
@@ -110,7 +114,7 @@ HOST=0.0.0.0 npm start
 
 ## 技术选型与开发者文档
 
-项目刻意保持极简可审计：**Node.js 22+ · Express 5 · 原生 HTML/CSS/JS**，零第三方数据库/Redis，零外部 `ffmpeg` 二进制依赖（基于纯 JS 帧头解析计算精准时间轴并按帧量化拼接 `0.36s` 句间静音，支持单句音频缓存与 4 阶段断点续跑）。
+项目刻意保持极简可审计：**Node.js 22+ · Express 5 · 原生 HTML/CSS/JS**，零第三方数据库/Redis，零外部 `ffmpeg` 二进制依赖（基于纯 JS 帧头解析计算精准时间轴并按帧拼接片头及三档句间静音，支持单句音频缓存与 4 阶段断点续跑）。
 
 ### 常用开发与构建命令
 
