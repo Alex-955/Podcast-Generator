@@ -14,6 +14,7 @@
   const INTRO_DURATION_MS = 2300;
   const OUTRO_DURATION_MS = 2600;
   const BGM_INTRO_GAIN = 0.34;
+  const BGM_LEAD_SECONDS = 0.2;
   const BGM_DUCK_GAIN = 0.105;
   const BGM_OUTRO_GAIN = 0.24;
 
@@ -264,6 +265,7 @@
     let vocalMakeup = null;
     let bgmGain = null;
     let bgmSource = null;
+    let recordedBedRequest = null;
 
     const bgmBuffers = new Map();
     const bgmPromises = new Map();
@@ -412,6 +414,10 @@
       return promise;
     }
 
+    function firstSentenceStart() {
+      return currentPodcast?.sentences?.[0]?.startTime || 0;
+    }
+
     function stopBgmImmediate() {
       stopFadingOutSource();
       if (bgmSource) {
@@ -458,7 +464,7 @@
       }, Math.round(durationSec * 1000) + 40);
     }
 
-    async function startBgmAtGain(style, targetGain, rampSec, token) {
+    async function startBgmAtGain(style, targetGain, rampSec, token, recordedRequest) {
       if (style === 'off') {
         stopBgmImmediate();
         return false;
@@ -466,7 +472,9 @@
       const ctx = await ensureContext();
       if (!ctx || token !== playToken) return false;
       const buf = await getBgmBuffer(style);
-      if (!buf || token !== playToken) return false;
+      if (!buf || token !== playToken || style !== bgmMode) return false;
+      if (recordedRequest && (recordedRequest !== recordedBedRequest || audioEl.paused || audioEl.ended ||
+          audioEl.currentTime < firstSentenceStart() - BGM_LEAD_SECONDS)) return false;
 
       stopBgmImmediate();
       const src = ctx.createBufferSource();
@@ -556,7 +564,33 @@
       }
     }
 
+    function duckBgm(rampSeconds) {
+      const now = audioCtx.currentTime;
+      bgmGain.gain.cancelScheduledValues(now);
+      bgmGain.gain.setValueAtTime(Math.max(0.0001, bgmGain.gain.value), now);
+      bgmGain.gain.linearRampToValueAtTime(BGM_DUCK_GAIN, now + rampSeconds);
+    }
+
+    // Follow media time so pauses, buffering, playback speed and scrubbing move
+    // the hand-off with the recorded audio instead of a wall-clock timeout.
+    function syncRecordedBed(currentTime) {
+      if (phase !== 'playing' || audioEl.paused || audioEl.ended || bgmMode === 'off') return;
+      if (currentTime < firstSentenceStart() - BGM_LEAD_SECONDS) {
+        recordedBedRequest = null;
+        stopBgmImmediate();
+        return;
+      }
+      if (recordedBedRequest?.style === bgmMode && recordedBedRequest.token === playToken) return;
+      recordedBedRequest = { style: bgmMode, token: playToken };
+      if (bgmSource && bgmSource.buffer === bgmBuffers.get(bgmMode)) {
+        duckBgm(0.35);
+        return;
+      }
+      return startBgmAtGain(bgmMode, BGM_DUCK_GAIN, 0.4, playToken, recordedBedRequest);
+    }
+
     function syncTime(currentTime) {
+      if (firstSentenceStart() > 0) syncRecordedBed(currentTime);
       if (!audioCtx || !sentenceGain || !currentPodcast?.sentences?.length) return;
       const idx = findSentenceIndex(currentPodcast.sentences, currentTime, currentSentenceIdx);
       if (idx === -1) return;
@@ -580,7 +614,7 @@
         analyzePodcast(currentPodcast);
       }
 
-      const hasRecordedIntro = currentPodcast?.sentences?.[0]?.startTime > 0;
+      const hasRecordedIntro = firstSentenceStart() > 0;
       const shouldIntro = !skipIntro && !hasRecordedIntro && bgmMode !== 'off' && (audioEl.currentTime || 0) < 0.25 && !audioEl.ended;
       if (shouldIntro) {
         setPhase('intro');
@@ -596,10 +630,7 @@
         // Start ducking slightly before voices enter at 2.3s
         introTimer = window.setTimeout(() => {
           if (token !== playToken || !audioCtx || !bgmGain) return;
-          const now = audioCtx.currentTime;
-          bgmGain.gain.cancelScheduledValues(now);
-          bgmGain.gain.setValueAtTime(Math.max(0.0001, bgmGain.gain.value), now);
-          bgmGain.gain.linearRampToValueAtTime(BGM_DUCK_GAIN, now + 0.85);
+          duckBgm(0.85);
         }, Math.max(0, INTRO_DURATION_MS - 350));
 
         introStartTimer = window.setTimeout(() => {
@@ -615,14 +646,11 @@
         return;
       }
 
-      if (bgmMode !== 'off') {
+      if (bgmMode !== 'off' && !hasRecordedIntro) {
         if (!bgmSource) {
           startBgmAtGain(bgmMode, BGM_DUCK_GAIN, 0.4, token);
         } else if (audioCtx && bgmGain) {
-          const now = audioCtx.currentTime;
-          bgmGain.gain.cancelScheduledValues(now);
-          bgmGain.gain.setValueAtTime(Math.max(0.0001, bgmGain.gain.value), now);
-          bgmGain.gain.linearRampToValueAtTime(BGM_DUCK_GAIN, now + 0.35);
+          duckBgm(0.35);
         }
       }
 
@@ -656,7 +684,7 @@
         analyzePodcast(currentPodcast);
       }
       syncTime(audioEl?.currentTime || 0);
-      if (bgmMode !== 'off' && !bgmSource) {
+      if (bgmMode !== 'off' && !bgmSource && firstSentenceStart() <= 0) {
         const token = playToken;
         startBgmAtGain(bgmMode, BGM_DUCK_GAIN, 0.4, token);
       }
@@ -698,11 +726,13 @@
 
     async function setBgmMode(nextMode) {
       if (!BGM_MODES.includes(nextMode)) return bgmMode;
+      if (bgmMode !== nextMode) recordedBedRequest = null;
       bgmMode = nextMode;
       saveBgmMode(bgmMode);
 
       if (bgmMode === 'off') {
         if (phase === 'intro' || phase === 'outro') {
+          playToken += 1;
           clearTimers();
           stopBgmImmediate();
           if (phase === 'intro' && audioEl?.src) {
@@ -718,7 +748,12 @@
         return bgmMode;
       }
 
-      if (phase === 'playing' || phase === 'intro' || phase === 'outro') {
+      if (phase === 'intro' && introStartTimer === null) {
+        // Let the newly selected buffer start the full prelude when it is ready.
+        await requestPlay();
+      } else if (phase === 'playing' && firstSentenceStart() > 0) {
+        await syncRecordedBed(audioEl.currentTime);
+      } else if (phase === 'playing' || phase === 'intro' || phase === 'outro') {
         const target = phase === 'intro' ? BGM_INTRO_GAIN : phase === 'outro' ? BGM_OUTRO_GAIN : BGM_DUCK_GAIN;
         await startBgmAtGain(bgmMode, target, 0.35, playToken);
       }

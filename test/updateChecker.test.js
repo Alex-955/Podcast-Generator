@@ -96,14 +96,14 @@ test('GitHub 请求仅附版本和媒体类型，发布说明移除 Markdown 与
   const result = await check((url, options) => {
     calls.push([url, options]);
     if (url === official) throw new Error('DNS failure');
-    return { tag_name: 'v1.1.2', html_url: releaseUrl, published_at: ' 2026-11-28 ',
+    return { tag_name: 'v1.2.1', html_url: releaseUrl, published_at: ' 2026-11-28 ',
       body: '## 变更\r\n\r\n* [指南](https://example.invalid/guide)\n1. 修复 <b>问题</b>\n- Bearer abcdefg' };
   });
   assert.deepEqual(calls[1], [github, { method: 'GET', headers: {
     'User-Agent': 'InkCast/' + currentVersion, Accept: 'application/vnd.github+json',
   }, timeoutMs: 6000, maxBytes: 262144 }]);
   assert.deepEqual(result, {
-    currentVersion, latestVersion: '1.1.2', checked: true, hasUpdate: true, offline: false, source: 'github',
+    currentVersion, latestVersion: '1.2.1', checked: true, hasUpdate: true, offline: false, source: 'github',
     releaseDate: '2026-11-28', notes: ['变更', '指南', '修复 问题', 'Bearer ***'],
     releaseUrl, downloadPageUrl, checkedAt: new Date(0).toISOString(),
   });
