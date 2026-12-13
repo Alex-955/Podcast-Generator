@@ -19,6 +19,10 @@ const dialogue = ['第一句', '第二句', '第三句'].map((text, i) => ({ spe
 const script = { podcastTitle: '离线节目', summary: '摘要', dialogue };
 const payload = { mode: 'text', content: '文'.repeat(12200), apiKey, baseURL: 'https://private.example' };
 
+function synthesizeWithoutIntro(lines, workDir, voices, options) {
+  return synthesizeDialogueScript(lines, workDir, voices, { ...options, introPath: path.join(workDir, 'missing-intro.mp3') });
+}
+
 async function waitFor(read, predicate) {
   const deadline = Date.now() + 5000;
   do {
@@ -966,7 +970,7 @@ test('历史剧本的台词或情绪脱敏后续跑会重做旧断点音频', as
   ]) {
     await t.test(status === 'running' ? '启动恢复后情绪已脱敏的任务' : '已暂停且台词待脱敏的任务', async child => {
       const provider = await localProvider(child);
-      const ttsSynthesizer = child.mock.fn(synthesizeDialogueScript);
+      const ttsSynthesizer = child.mock.fn(synthesizeWithoutIntro);
       const scriptGenerator = child.mock.fn(() => assert.fail('应复用已有剧本'));
       const { config } = setup(child, { ttsProvider: provider, ttsSynthesizer, scriptGenerator });
       const id = 'legacy-stale-audio';
@@ -1587,6 +1591,7 @@ async function checkAccountIsolation(t, voice) {
   let finish = false, llmCalls = 0;
   const { manager, config } = setup(t, {
     scriptGenerator() { llmCalls++; return { ...script, dialogue: dialogue.slice(0, 1) }; },
+    ttsSynthesizer: synthesizeWithoutIntro,
     audioMerger(...args) {
       if (!finish) throw new Error('暂停合并');
       return require('../src/services/audioMerger').concatenateAudioFiles(...args);

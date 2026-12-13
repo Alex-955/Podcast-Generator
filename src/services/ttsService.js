@@ -130,7 +130,11 @@ async function synthesizeSentence({
 }
 
 // Only use a bundled, approved intro that fits the speech stream without transcoding.
-const DEFAULT_INTRO_PATH = path.resolve(__dirname, '../../assets/audio/intro.mp3');
+const INTRO_DIR = path.resolve(__dirname, '../../assets/audio');
+
+function isMono(frame) {
+  return (frame.rawHeader[3] >> 6) === 3;
+}
 
 function readIntro(file, speechFormat) {
   let audio;
@@ -145,9 +149,21 @@ function readIntro(file, speechFormat) {
   }
   const { format, durationSeconds } = analyzeMp3(audio);
   if (!format || !compatibleFrameFormat(format, speechFormat) || durationSeconds < 2 || durationSeconds > 3) return;
-  const mono = frame => (frame.rawHeader[3] >> 6) === 3;
-  if (mono(format) !== mono(speechFormat)) return;
+  if (isMono(format) !== isMono(speechFormat)) return;
   return { audio, durationSeconds };
+}
+
+function selectIntro(format, introPath) {
+  if (introPath !== undefined) return readIntro(introPath, format);
+
+  let variant;
+  if (format.sampleRate === 32000 && isMono(format)) variant = 'intro-32k-mono.mp3';
+  if (format.sampleRate === 24000 && !isMono(format)) variant = 'intro-24k-stereo.mp3';
+  if (variant) {
+    const intro = readIntro(path.join(INTRO_DIR, variant), format);
+    if (intro) return intro;
+  }
+  return readIntro(path.join(INTRO_DIR, 'intro.mp3'), format);
 }
 
 function pauseBefore(previous, current) {
@@ -160,7 +176,7 @@ function pauseBefore(previous, current) {
 }
 
 /** Measure the speech, intro and pauses that will actually be written by the merger. */
-function buildSentenceTimeline(entries, { gapSeconds, introPath = DEFAULT_INTRO_PATH } = {}) {
+function buildSentenceTimeline(entries, { gapSeconds, introPath } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('没有可合成的台词');
   }
@@ -180,7 +196,7 @@ function buildSentenceTimeline(entries, { gapSeconds, introPath = DEFAULT_INTRO_
     return durationSeconds;
   });
 
-  const intro = readIntro(introPath, format);
+  const intro = selectIntro(format, introPath);
   const boundarySeconds = entries.slice(1).map((entry, i) => gapSeconds ?? pauseBefore(entries[i], entry));
   const pauses = planSentenceGaps(format, boundarySeconds, gapSeconds);
   let cursor = intro?.durationSeconds ?? 0;

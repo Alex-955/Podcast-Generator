@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const { buildSentenceTimeline, SENTENCE_GAP_SECONDS } = require('../src/services/ttsService');
 const { makeMp3, HEADER_24K, HEADER_48K, FRAME_SIZE_48K, FRAME_SIZE_24K } = require('./helpers/mp3Fixtures');
-const { scanMp3Format, computeGap, buildSilenceFrames, analyzeMp3, isValidMp3 } = require('../src/services/mp3Utils');
+const { scanMp3Format, parseFrameHeader, xingOffset, computeGap, buildSilenceFrames, analyzeMp3, isValidMp3 } = require('../src/services/mp3Utils');
 const { concatenateAudioFiles } = require('../src/services/audioMerger');
 
 function approx(actual, expected, epsilon = 1e-9) {
@@ -37,9 +37,14 @@ function setupEntries(t, frameCounts, options) {
   };
 }
 
+function timelineWithoutIntro(entries) {
+  const dir = path.dirname(entries[0].filePath);
+  return buildSentenceTimeline(entries, { introPath: path.join(dir, 'missing-intro.mp3') });
+}
+
 test('B0-5：0.42s gap 量化为 18 帧 / 0.432s，时间轴与合并器同口径', t => {
   const { entries } = setupEntries(t, [50, 25, 125]); // 1.2s / 0.6s / 3.0s
-  const timeline = buildSentenceTimeline(entries);
+  const timeline = timelineWithoutIntro(entries);
 
   assert.strictEqual(timeline.measurement, 'mp3-frame-count');
   assert.strictEqual(timeline.sentenceGapFrames, 18); // ceil(0.42*24000/576)
@@ -66,7 +71,7 @@ test('B0-5：0.42s gap 量化为 18 帧 / 0.432s，时间轴与合并器同口�
 
 test('B0-5：20 段时间轴单调无漂移', t => {
   const { entries } = setupEntries(t, Array.from({ length: 20 }, () => 10)); // 每段 0.24s
-  const timeline = buildSentenceTimeline(entries);
+  const timeline = timelineWithoutIntro(entries);
 
   assert.strictEqual(timeline.sentences.length, 20);
   approx(timeline.sentenceGap, 0.432);
@@ -89,7 +94,7 @@ test('B0-5：20 段时间轴单调无漂移', t => {
 
 test('B0-5：100 段时间轴单调无漂移', t => {
   const { entries } = setupEntries(t, Array.from({ length: 100 }, () => 10));
-  const timeline = buildSentenceTimeline(entries);
+  const timeline = timelineWithoutIntro(entries);
 
   assert.strictEqual(timeline.sentences.length, 100);
   let sumDurations = 0;
@@ -139,7 +144,7 @@ test('多段带 ID3v2 头、ID3v1 尾的 CBR 音频可跨缓冲区拼接，字�
   for (const { filePath } of entries) {
     fs.writeFileSync(filePath, Buffer.concat([header, fs.readFileSync(filePath), tail]));
   }
-  const timeline = buildSentenceTimeline(entries);
+  const timeline = timelineWithoutIntro(entries);
   const file = path.join(dir, 'full_podcast.mp3');
   concatenateAudioFiles(entries.map(entry => entry.filePath), file);
   const combined = fs.readFileSync(file);
@@ -153,7 +158,7 @@ test('多段带 ID3v2 头、ID3v1 尾的 CBR 音频可跨缓冲区拼接，字�
 test('同采样率的不同码率片段保留逐字节的 Xing Seek Table，与时间轴一致', t => {
   const { dir, entries } = setupEntries(t, [5]);
   entries.push(writeEntry(dir, 1, 7, { header: Buffer.from([0xff, 0xf3, 0x84, 0xc0]), frameSize: 192 }));
-  const timeline = buildSentenceTimeline(entries);
+  const timeline = timelineWithoutIntro(entries);
   const file = path.join(dir, 'full_podcast.mp3');
   const merged = concatenateAudioFiles(entries.map(e => e.filePath), file);
   const bytes = fs.readFileSync(file);
@@ -192,7 +197,7 @@ test('Xing、Info 和 VBRI 单段统计不计入字幕与完整节目时长', t 
     tag.writeUInt32BE(999999, pos + 8);
     fs.writeFileSync(entry.filePath, Buffer.concat([tag, fs.readFileSync(entry.filePath)]));
   }
-  const timeline = buildSentenceTimeline(entries);
+  const timeline = timelineWithoutIntro(entries);
   const out = path.join(dir, 'full.mp3');
   concatenateAudioFiles(entries.map(e => e.filePath), out);
   const bytes = fs.readFileSync(out);
@@ -350,4 +355,100 @@ test('可选片头缺失、无效、超出时长或与 TTS 格式不兼容时从
     return read(file, ...args);
   });
   assert.equal(buildSentenceTimeline(entries, { introPath }).sentences[0].startTime, 0);
+});
+
+const introDir = path.resolve(__dirname, '../assets/audio');
+const introProfiles = [
+  { name: 'intro.mp3', sampleRate: 24000, channels: 1, bitrate: 48000, header: HEADER_24K },
+  { name: 'intro-32k-mono.mp3', sampleRate: 32000, channels: 1, bitrate: 128000, header: Buffer.from([0xff, 0xfb, 0x98, 0xc0]) },
+  { name: 'intro-24k-stereo.mp3', sampleRate: 24000, channels: 2, bitrate: 128000, header: Buffer.from([0xff, 0xf3, 0xc4, 0x00]) },
+];
+
+for (const { name, sampleRate, channels, bitrate, header } of introProfiles) {
+  test(name + ' 是无标签的纯 MP3，自动选入成品并按帧顺延两句字幕', t => {
+    const asset = path.join(introDir, name);
+    const stat = fs.lstatSync(asset);
+    assert.ok(stat.isFile() && stat.size <= 256 * 1024);
+    const intro = fs.readFileSync(asset);
+    const analysis = analyzeMp3(intro);
+    assert.equal(analysis.ok, true);
+    assert.equal(analysis.format.frameOffset, 0, '开头不能有 Xing、Info 或 VBRI 定位帧');
+    let offset = 0;
+    for (let i = 0; i < analysis.frameCount; i++) {
+      const frame = parseFrameHeader(intro, offset);
+      assert.ok(frame, '必须从第一个字节起连续包含完整音频帧');
+      assert.equal(frame.sampleRate, sampleRate);
+      assert.equal(frame.bitrate, bitrate);
+      const header = intro.subarray(offset, offset + 4);
+      assert.equal((header[3] >> 6) === 3 ? 1 : 2, channels);
+      const tag = offset + xingOffset(header, frame.versionBits);
+      for (const pos of header[1] & 1 ? [tag] : [tag, tag + 2]) {
+        assert.doesNotMatch(intro.toString('latin1', pos, pos + 4), /^(Xing|Info)$/);
+      }
+      assert.notEqual(intro.toString('latin1', offset + 36, offset + 40), 'VBRI');
+      offset += frame.frameLength;
+    }
+    assert.equal(offset, intro.length, '最后一帧后不能有 ID3 或其他数据');
+    const frameSeconds = analysis.format.samplesPerFrame / sampleRate;
+    const introSeconds = analysis.frameCount * frameSeconds;
+    assert.ok(introSeconds >= 2 && introSeconds <= 3);
+
+    const speech = { header, frameSize: parseFrameHeader(header, 0).frameLength };
+    const { dir, entries } = setupEntries(t, [7, 11], speech);
+    const timeline = buildSentenceTimeline(entries);
+    const file = path.join(dir, 'full.mp3');
+    concatenateAudioFiles(entries.map(entry => entry.filePath), file, timeline.mergeOptions);
+    const merged = fs.readFileSync(file);
+    const gapFrames = Math.ceil(SENTENCE_GAP_SECONDS / frameSeconds);
+    assert.deepEqual(merged, Buffer.concat([intro, makeMp3(7 + gapFrames + 11, speech)]));
+    const [first, second] = timeline.sentences;
+    approx(first.startTime, introSeconds);
+    approx(first.endTime, introSeconds + 7 * frameSeconds);
+    approx(second.startTime, first.endTime + gapFrames * frameSeconds);
+    approx(second.endTime, second.startTime + 11 * frameSeconds);
+    approx(second.endTime, timeline.totalDuration);
+    approx(timeline.totalDuration, analyzeMp3(merged).durationSeconds);
+  });
+}
+
+test('未覆盖的格式从人声开始，已有预置片头也不覆盖显式路径', t => {
+  const { entries, dir } = setupEntries(t, [4], { header: HEADER_48K, frameSize: FRAME_SIZE_48K });
+  const output = path.join(dir, 'full.mp3');
+  const checkSpeechOnly = options => {
+    const timeline = buildSentenceTimeline(entries, options);
+    assert.equal(timeline.sentences[0].startTime, 0);
+    concatenateAudioFiles([entries[0].filePath], output, timeline.mergeOptions);
+    assert.deepEqual(fs.readFileSync(output), fs.readFileSync(entries[0].filePath));
+  };
+  checkSpeechOnly();
+  const speech = { header: introProfiles[1].header, frameSize: 576 };
+  fs.writeFileSync(entries[0].filePath, makeMp3(4, speech));
+  const introPath = path.join(dir, 'custom.mp3');
+  checkSpeechOnly({ introPath });
+  fs.writeFileSync(introPath, makeMp3(100)); // 24 kHz 与当前人声不兼容
+  checkSpeechOnly({ introPath });
+  const custom = makeMp3(63, speech);
+  fs.writeFileSync(introPath, custom);
+  const timeline = buildSentenceTimeline(entries, { introPath });
+  assert.deepEqual(timeline.mergeOptions.introAudio, custom);
+  approx(timeline.sentences[0].startTime, 63 * 1152 / 32000);
+});
+
+test('旧安装仅有 intro.mp3 时继续校验实际格式，兼容才拼入', t => {
+  const speech = { header: introProfiles[1].header, frameSize: 576 };
+  const { dir, entries } = setupEntries(t, [5], speech);
+  // 在临时目录模拟旧资源树，仓库内的三个片头保持只读。
+  for (const method of ['lstatSync', 'readFileSync']) {
+    const original = fs[method];
+    t.mock.method(fs, method, (file, ...args) => original(
+      path.dirname(file) === introDir ? path.join(dir, path.basename(file)) : file, ...args));
+  }
+  const legacy = path.join(dir, 'intro.mp3');
+  fs.writeFileSync(legacy, makeMp3(100));
+  assert.equal(buildSentenceTimeline(entries).sentences[0].startTime, 0);
+  const compatible = makeMp3(64, speech);
+  fs.writeFileSync(legacy, compatible);
+  const timeline = buildSentenceTimeline(entries);
+  assert.deepEqual(timeline.mergeOptions.introAudio, compatible);
+  approx(timeline.sentences[0].startTime, 64 * 1152 / 32000);
 });

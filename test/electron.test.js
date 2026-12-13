@@ -161,6 +161,8 @@ test('拒绝伪造整期 MP3 或截断分句并清理暂存目录', async t => {
 });
 
 const fixture = Object.fromEntries(Array.from(applicationFiles, name => [name, 'content']));
+const introFiles = ['assets/audio/intro.mp3', 'assets/audio/intro-32k-mono.mp3', 'assets/audio/intro-24k-stereo.mp3'];
+for (const name of introFiles) fixture[name] = fs.readFileSync(path.join(root, name));
 
 function asar(files) {
   const tree = { files: {} }, data = [];
@@ -274,9 +276,16 @@ test('同时发现两种平台产物；正常 ASAR 与展开目录通过，禁�
   assert.deepEqual(locate(dir).sort(), [app, file].sort());
   for (const target of locate(dir)) assert.equal(verifyBundle(target), Object.keys(fixture).length);
   for (const name of ['plan/notes', '.env', 'AGENTS.md', 'data/tasks/x', 'public/podcasts/id/meta.json',
+    'assets/audio/extra.mp3', 'assets/intro.wav',
     'electron/extra.js', 'public/stray.js', 'src/services/stray.js', 'src/.git/HEAD', 'src/a.map', 'node_modules/electron/index.js', 'src/../private']) {
     fs.writeFileSync(file, asar({ ...fixture, [name]: 'fixture' }));
     assert.throws(() => verifyBundle(file));
+  }
+  for (const name of introFiles) {
+    const partial = { ...fixture };
+    delete partial[name];
+    fs.writeFileSync(file, asar(partial));
+    assert.throws(() => verifyBundle(file), { message: '缺少 ' + name });
   }
   for (const content of ['sk-' + 'X'.repeat(25), '/Us' + 'ers/fixture/private file',
     'C:' + '\\Users\\fixture\\private', '-----BEGIN ' + 'PRIVATE KEY-----', 'apiKey: "synthetic-example"',
@@ -316,7 +325,7 @@ test('已锁定的生产依赖仍须排除开发文件，外置播客目录必�
 
 test('桌面运行环境仅用于开发构建，版本、许可证与双端发布契约一致', () => {
   const pkg = require('../package.json'), lock = require('../package-lock.json');
-  assert.equal(pkg.version, '1.1.1');
+  assert.equal(pkg.version, '1.2.0');
   assert.equal(pkg.version, lock.version);
   assert.equal(pkg.license, 'GPL-3.0-only');
   assert.equal(pkg.main, 'electron/main.js');
@@ -334,6 +343,7 @@ test('桌面运行环境仅用于开发构建，版本、许可证与双端发�
   assert.match(read('TRADEMARK.md'), /拾声集[\s\S]*图标/);
   assert.ok(applicationFiles.has('public/icon.png'));
   const builder = read('electron-builder.yml');
+  assert.deepEqual([...builder.matchAll(/^  - (assets\/[^\r\n]+)$/gm)].map(match => match[1]).sort(), [...introFiles].sort());
   for (const value of ['appId: com.inkcast.desktop', 'productName: 拾声集',
     'artifactName: InkCast-v${version}-mac-${arch}.dmg', 'artifactName: InkCast-v${version}-win-${arch}-setup.exe']) {
     assert.ok(builder.includes(value), value);

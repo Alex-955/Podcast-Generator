@@ -9,10 +9,12 @@ const { Readable } = require('node:stream');
 const { setTimeout: delay } = require('node:timers/promises');
 const { extractArticle } = require('../src/services/extractor');
 const { makeMp3 } = require('./helpers/mp3Fixtures');
+const { synthesizeDialogueScript } = require('../src/services/ttsService');
 const { completion, response } = require('./helpers/llmFixture');
 const { browserFixture } = require('./helpers/browserFixture');
 const { upstreamError } = require('../src/services/providerHttp');
 
+const { version: currentVersion } = require('../package.json');
 const apiKey = 'offline-credential';
 const baseURL = 'https://offline-task.example';
 const payload = { mode: 'text', content: '离线文章正文', apiKey, baseURL };
@@ -49,6 +51,9 @@ test.before(async () => {
       return extractArticle(params);
     },
     scriptGenerator: args => generate(args),
+    ttsSynthesizer(lines, workDir, voices, options) {
+      return synthesizeDialogueScript(lines, workDir, voices, { ...options, introPath: path.join(root, 'missing-intro.mp3') });
+    },
     ttsProvider: {
       id: 'offline', model: 'test',
       synthesizeToFile(args) {
@@ -112,7 +117,7 @@ test('更新路由只解析明确的 force 值，检查器异常时仍返回 HTT
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), {
       success: true, data: {
-        currentVersion: '1.1.1', checked: false, hasUpdate: false, offline: true,
+        currentVersion, checked: false, hasUpdate: false, offline: true,
         message: '暂无法连接更新服务，请稍后重试', downloadPageUrl: 'https://podcast.ai955.xyz/#onboarding',
         releaseUrl: 'https://github.com/Alex-955/Podcast-Generator/releases/latest', notes: [],
       },
@@ -124,10 +129,11 @@ test('更新路由只解析明确的 force 值，检查器异常时仍返回 HTT
 test('更新路由使用注入的传输，离线重试可恢复，后续强制请求受节流', async t => {
   const calls = [];
   let online = false;
+  const latestVersion = (Number(currentVersion.split('.')[0]) + 1) + '.0.0';
   const endpoint = await updateEndpoint(t, { updateFetcher(url, options) {
     calls.push([url, options]);
     if (!online) throw new Error('DNS failure');
-    return { version: '1.2.0', notes: ['更新说明'] };
+    return { version: latestVersion, notes: ['更新说明'] };
   } });
   async function query(suffix = '') {
     const res = await fetch(endpoint + suffix, { headers: { Authorization: 'Bearer private-value' } });
@@ -141,7 +147,7 @@ test('更新路由使用注入的传输，离线重试可恢复，后续强制�
   online = true;
   const result = await query('?podcast=private-value');
   assert.deepEqual(result, {
-    currentVersion: '1.1.1', latestVersion: '1.2.0', checked: true, hasUpdate: true, offline: false,
+    currentVersion, latestVersion, checked: true, hasUpdate: true, offline: false,
     source: 'official', notes: ['更新说明'], releaseDate: '', checkedAt: new Date(result.checkedAt).toISOString(),
     downloadPageUrl: 'https://podcast.ai955.xyz/#onboarding',
     releaseUrl: 'https://github.com/Alex-955/Podcast-Generator/releases/latest',

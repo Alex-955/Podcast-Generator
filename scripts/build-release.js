@@ -24,6 +24,9 @@ const SOURCE_FILES = Object.freeze([
   'src/services/volcengineTtsProvider.js',
 ]);
 const PUBLIC_FILES = ['index.html', 'style.css', 'app.js', 'inputSource.js', 'audioEngine.js', 'mobile.html', 'mobile.css', 'mobile.js', 'icon.png'].map(file => 'public/' + file);
+const AUDIO_ASSETS = Object.freeze([
+  'assets/audio/intro.mp3', 'assets/audio/intro-32k-mono.mp3', 'assets/audio/intro-24k-stereo.mp3',
+]);
 const SCRIPTS = ['scripts/start-portable.js', 'scripts/build-mac-launcher.sh'];
 const PLACEHOLDERS = ['public/podcasts/.gitkeep', 'data/.gitkeep'];
 const LAUNCHERS = {
@@ -31,7 +34,7 @@ const LAUNCHERS = {
   'windows.bat': '拾声集.bat',
 };
 const LAUNCHER_FILES = Object.entries(LAUNCHERS).flatMap(([source, target]) => ['scripts/launchers/' + source, target]);
-const REQUIRED_FILES = [...ROOT_FILES, ...SOURCE_FILES, ...PUBLIC_FILES, ...SCRIPTS, ...PLACEHOLDERS, ...LAUNCHER_FILES];
+const REQUIRED_FILES = [...ROOT_FILES, ...SOURCE_FILES, ...PUBLIC_FILES, ...AUDIO_ASSETS, ...SCRIPTS, ...PLACEHOLDERS, ...LAUNCHER_FILES];
 const DEPENDENCY_DOC = /^(?:readme|history|changelog|changes|security|contributing)(?:\.[a-z]+)?$/i;
 const CREDENTIAL_FIELD = /(?:KEY|TOKEN|SECRET|PASSWORD|APP_ID)$/i;
 const ZIP_UTF8 = 0x0800;
@@ -115,7 +118,7 @@ function resolveOutputPath(outDir) {
 }
 
 function validateOutputPath(outDir, sourceDir, withDeps) {
-  const subtrees = ['src', 'public', 'scripts'];
+  const subtrees = ['src', 'public', 'scripts', 'assets'];
   if (withDeps) subtrees.push('node_modules');
   const { existingAncestor, realOutDir, exists } = resolveOutputPath(outDir);
   const realSourceDir = fs.realpathSync.native(sourceDir);
@@ -280,8 +283,8 @@ function writePortableManifests(stageDir) {
 }
 
 function stageFiles(sourceDir, stageDir, withDeps) {
-  for (const dir of ['public', 'scripts', 'scripts/launchers']) plainDirectory(sourceDir, dir);
-  for (const relative of [...ROOT_FILES, ...SOURCE_FILES, ...PUBLIC_FILES, ...SCRIPTS]) {
+  for (const dir of ['public', 'scripts', 'scripts/launchers', 'assets', 'assets/audio']) plainDirectory(sourceDir, dir);
+  for (const relative of [...ROOT_FILES, ...SOURCE_FILES, ...PUBLIC_FILES, ...AUDIO_ASSETS, ...SCRIPTS]) {
     copyFile(plainFile(sourceDir, relative), path.join(stageDir, relative));
   }
   copySourceTree(sourceDir, stageDir);
@@ -302,6 +305,7 @@ function forbiddenPath(relative) {
     ['.git', '.ds_store', 'roadmap.md', 'plan.md', 'agents.md'].includes(name) ||
     /\.(?:log|pid)$/.test(name) || name.endsWith('.app') || lower === 'plan' || lower.startsWith('plan/') ||
     lower === 'website' || lower.startsWith('website/') ||
+    (lower.startsWith('assets/') && relative !== 'assets/audio' && !AUDIO_ASSETS.includes(relative)) ||
     lower === 'test' || (lower.startsWith('data/') && relative !== 'data/.gitkeep') ||
     (lower.startsWith('public/podcasts/') && relative !== 'public/podcasts/.gitkeep');
 }
@@ -709,4 +713,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { SOURCE_FILES, buildRelease, runReleaseSecurityGate, parseArgs, scanContent, productionPackages, packageOwner, excludedDependency, forbiddenPath };
+module.exports = { SOURCE_FILES, AUDIO_ASSETS, buildRelease, runReleaseSecurityGate, parseArgs, scanContent, productionPackages, packageOwner, excludedDependency, forbiddenPath };

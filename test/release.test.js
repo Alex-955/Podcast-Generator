@@ -15,10 +15,12 @@ const { buildRelease, runReleaseSecurityGate, parseArgs } = require('../scripts/
 const { version } = require('../package.json');
 
 const PROJECT = path.resolve(__dirname, '..');
+const INTRO_FILES = ['assets/audio/intro.mp3', 'assets/audio/intro-32k-mono.mp3', 'assets/audio/intro-24k-stereo.mp3'];
 const SOURCE_FILES = [
   'server.js', 'package.json', 'package-lock.json', 'README.md', 'LICENSE', 'TRADEMARK.md', '.env.example', 'src',
   'scripts/start-portable.js', 'scripts/build-mac-launcher.sh',
   'scripts/launchers/macos.command', 'scripts/launchers/windows.bat',
+  ...INTRO_FILES,
   ...['index.html', 'style.css', 'app.js', 'inputSource.js', 'audioEngine.js', 'mobile.html', 'mobile.css', 'mobile.js', 'icon.png'].map(file => 'public/' + file),
 ];
 const INTERNAL_FILES = ['ROADMAP.md', 'Plan.md', 'AGENTS.md', 'plan/draft.md', 'website/index.html'];
@@ -27,6 +29,7 @@ const PRIVATE_FILES = [
   'data/tts-cache/cache.mp3', 'public/podcasts/secret-ep/full_podcast.mp3',
   '拾声集.app/Contents/sample', '其他启动器.app/Contents/sample',
   'test/private-fixture.js', 'src/private-notes.txt', 'public/private.html',
+  'assets/audio/unused.mp3', 'assets/samples/intro.wav',
   ...INTERNAL_FILES,
 ];
 const ROOT_LAUNCHERS = ['拾声集.bat', '拾声集.command'];
@@ -217,7 +220,7 @@ test('发行参数校验阻止未知格式、无效名称和路径穿越', t => 
 test('发行输出不得位于源码根、复制子树或指向复制子树的符号链接内', t => {
   const root = scratch(t);
   const sourceDir = sourceFixture(root);
-  for (const dir of ['src', 'public', 'scripts', 'node_modules']) {
+  for (const dir of ['src', 'public', 'scripts', 'assets', 'node_modules']) {
     const outDir = path.join(sourceDir, dir, 'new-output', 'child');
     assert.throws(() => buildRelease({ sourceDir, outDir, format: 'dir', withDeps: true }), /发行输出目录不能/);
     assert.ok(!fs.existsSync(path.dirname(outDir)));
@@ -292,6 +295,19 @@ test('源码白名单跳过游离源文件，暂存门禁拒绝多出或缺失�
   fs.unlinkSync(path.join(stageDir, stray));
   fs.unlinkSync(path.join(stageDir, 'src/services/atomicWrite.js'));
   assert.throws(() => runReleaseSecurityGate(stageDir), /缺少必需文件：src\/services\/atomicWrite\.js/);
+});
+
+test('便携暂存门禁要求三个预置片头，拒绝其他资源文件和目录', t => {
+  const root = scratch(t);
+  const { stageDir } = buildRelease({ sourceDir: sourceFixture(root), outDir: path.join(root, 'out'), format: 'dir' });
+  for (const name of INTRO_FILES) fs.unlinkSync(path.join(stageDir, name));
+  write(stageDir, 'assets/audio/unused.mp3', 'extra');
+  fs.mkdirSync(path.join(stageDir, 'assets/samples'));
+  assert.throws(() => runReleaseSecurityGate(stageDir), error => {
+    for (const name of INTRO_FILES) assert.ok(error.issues.includes('缺少必需文件：' + name), name);
+    for (const name of ['assets/audio/unused.mp3', 'assets/samples']) assert.ok(error.issues.includes(name + ' 属于禁运路径'), name);
+    return true;
+  });
 });
 
 test('发行门禁识别禁运路径、个人主目录、私钥和 API 密钥，同时避免打印凭据', t => {
@@ -545,6 +561,13 @@ test('真实便携 ZIP 和 tar.gz 包含白名单目录、匹配 SHA-256 并带�
     assert.deepEqual(listing.stdout.trimEnd().split(/\r?\n/).sort(), [...tar.keys()].sort());
   }
   const prefix = path.basename(stageDir) + '/';
+  for (const name of INTRO_FILES) {
+    const source = fs.readFileSync(path.join(PROJECT, name));
+    assert.deepEqual(tar.get(prefix + name).contents, source);
+    assert.deepEqual(fs.readFileSync(path.join(extracted, prefix, name)), source);
+  }
+  assert.deepEqual([...zip.keys()].filter(name => name.startsWith(prefix + 'assets/') && !name.endsWith('/')).sort(),
+    INTRO_FILES.map(name => prefix + name).sort());
   for (const file of ['.env.example', 'public/icon.png', 'public/podcasts/.gitkeep', 'data/.gitkeep', 'LICENSE',
     'node_modules/express/package.json']) {
     assert.ok(tar.has(prefix + file), file);

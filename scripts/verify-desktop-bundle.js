@@ -4,16 +4,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const childProcess = require('node:child_process');
-const { SOURCE_FILES, scanContent, productionPackages, packageOwner, excludedDependency, forbiddenPath } = require('./build-release');
+const { SOURCE_FILES, AUDIO_ASSETS, scanContent, productionPackages, packageOwner, excludedDependency, forbiddenPath } = require('./build-release');
 
 const applicationFiles = new Set([
   'package.json', 'server.js', 'LICENSE', 'TRADEMARK.md',
   'electron/main.js', 'electron/preload.js', 'electron/llmProfileStorage.js', 'electron/windowState.js', 'electron/navigationGuard.js', 'electron/migration.js',
   'public/index.html', 'public/style.css', 'public/app.js', 'public/inputSource.js', 'public/audioEngine.js', 'public/icon.png',
   'public/mobile.html', 'public/mobile.css', 'public/mobile.js',
-  ...SOURCE_FILES,
+  ...SOURCE_FILES, ...AUDIO_ASSETS,
 ]);
-const applicationDirs = new Set(['electron', 'public', 'src', 'src/services']);
+const applicationDirs = new Set(['electron', 'public', 'src', 'src/services', 'assets', 'assets/audio']);
 const { isUtf8 } = require('node:buffer');
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });

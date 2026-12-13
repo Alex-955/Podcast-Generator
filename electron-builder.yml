@@ -6,6 +6,9 @@ files:
   - server.js
   - src/**/*
   - public/**/*
+  - assets/audio/intro.mp3
+  - assets/audio/intro-32k-mono.mp3
+  - assets/audio/intro-24k-stereo.mp3
   - package.json
   - LICENSE
   - TRADEMARK.md
