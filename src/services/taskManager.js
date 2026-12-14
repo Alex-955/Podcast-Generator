@@ -19,6 +19,7 @@ const { InputError, MAX_DIALOGUE_LINES, SAFE_ID, checkId, validateEditedDialogue
 
 const { isSafeVersion, assertPodcastVersion, publishEditedPodcast, reconcilePendingPublications, verifyOriginals } = require('./podcastPublication');
 
+const MANUAL_IMPORT_ERRORS = new Set(['WECHAT_ANTISPAM', 'WECHAT_NO_CONTENT']);
 const SOURCE_TYPES = new Set(['url', 'text', 'image']);
 const STAGES = {
   extract: [1, '抓取正文'], script: [2, '剧本重构'], tts: [3, '语音合成'],
@@ -135,7 +136,7 @@ function getInput(payload) {
   if (payload.mode !== 'text') throw new InputError('mode 必须是 url 或 text');
   assertNotRawUrl(payload.content);
   const { title, content, truncated } = validateScriptRequest({ title: payload.title, content: payload.content });
-  return { input: { mode: 'text', title, contentLength: content.length, sourceTruncated: truncated }, sourceContent: content };
+  return { input: { mode: 'text', title, contentLength: content.length, sourceTruncated: truncated || payload.sourceTruncated === true }, sourceContent: content };
 }
 
 function stageProgress(stage) {
@@ -638,6 +639,7 @@ function createTaskManager({
       podcast: !summary && status === 'completed' && podcastId ? (publishedPodcast ?? getPodcast(podcastId)) : null,
       error: error && typeof error === 'object' && !Array.isArray(error) ? {
         stage: typeof error.stage === 'string' && Object.hasOwn(STAGES, error.stage) ? error.stage : undefined,
+        ...(MANUAL_IMPORT_ERRORS.has(error.code) && { code: error.code }),
         message: redactScriptField(error.message, sensitive), retryable: Boolean(error.retryable),
         failedSegmentIndex: Number.isInteger(error.failedSegmentIndex) ? error.failedSegmentIndex : null,
       } : null,
@@ -867,6 +869,7 @@ function createTaskManager({
       } else {
         task.status = 'failed';
         task.error = {
+          ...(task.stage === 'extract' && MANUAL_IMPORT_ERRORS.has(error.code) && { code: error.code }),
           stage: task.stage, message: redactProviderDetail(error.path ? '本地文件读写失败' : error.message, scriptSecrets),
           retryable: error.retryable !== false && error.code !== 'PODCAST_VERSION_CONFLICT', failedSegmentIndex: error.segmentIndex ?? null,
         };
@@ -1006,6 +1009,14 @@ function createTaskManager({
       validateLlmSettings(payload, creds);
     }
     const speech = resolveSpeech(payload, creds, task);
+    if (payload.manualWechatImport === true) {
+      if (task.status !== 'failed' || task.input.mode !== 'url' || task.script || task.sourceContent ||
+          !MANUAL_IMPORT_ERRORS.has(task.error?.code)) throw httpError(409, '当前任务不接受手动导入正文');
+      const article = getInput({ mode: 'text', title: payload.title, content: payload.content });
+      task.sourceContent = article.sourceContent;
+      Object.assign(task.input, { title: article.input.title, contentLength: article.input.contentLength,
+        sourceTruncated: article.input.sourceTruncated || payload.sourceTruncated === true });
+    }
     const workDir = workingDirectory(task);
     if (styleChanged) {
       task.script = null;

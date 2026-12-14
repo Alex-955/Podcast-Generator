@@ -2,6 +2,11 @@
 
 const DESKTOP_ORIGIN = 'inkcast://app';
 
+function isWorkbenchEvent(event, contents) {
+  return Boolean(contents && event.sender === contents && event.senderFrame === contents.mainFrame &&
+    [DESKTOP_ORIGIN + '/', DESKTOP_ORIGIN + '/index.html'].includes(event.senderFrame?.url));
+}
+
 function classify(raw, origin = DESKTOP_ORIGIN) {
   try {
     const url = new URL(raw);
@@ -48,4 +53,4 @@ function allowDownload(urls, origin) {
     /^\/podcasts\/[\w-]+\/[^/]+\.mp3$/i.test(new URL(urls.at(-1)).pathname);
 }
 
-module.exports = { DESKTOP_ORIGIN, classify, guardNavigation, guardPermissions, allowDownload };
+module.exports = { DESKTOP_ORIGIN, isWorkbenchEvent, classify, guardNavigation, guardPermissions, allowDownload };

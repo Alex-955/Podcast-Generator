@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>拾声集 · 导入微信文章</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #25251e; background: #f5f2eb; font: 14px/1.4 system-ui, sans-serif }
+  header { height: 88px; padding: 8px 14px; display: flex; flex-direction: column; justify-content: center; gap: 6px }
+  p { margin: 0 }
+  button { font: inherit; padding: 4px 12px; border: 1px solid #807d70; border-radius: 5px; background: white; color: #25251e; cursor: pointer }
+  #import { background: #314838; color: white }
+</style>
+<header>
+  <p id="status" role="status">如需微信验证，请在下方完成。确认正文后，导入本篇前 12,000 字。</p>
+  <div><button type="button" id="import">导入当前文章</button> <button type="button" id="cancel">取消</button></div>
+</header>
+</html>

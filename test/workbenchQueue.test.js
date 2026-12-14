@@ -1,3 +1,4 @@
+const { articleUrl, extractRedirectedArticle } = require('./helpers/wechatVerification');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseUrlLines, classifyQueue, generateLabel } = require('../public/app');
@@ -32,10 +33,10 @@ const stamp = new Date().toISOString();
 const queued = (id, position) => ({ id, status: position ? 'queued' : 'running', queuePosition: position,
   updatedAt: stamp, stage: 'script', input: { title: id }, podcastStyle: 'deep_dive', progress: {} });
 
-async function openWorkbench(items, post, { read, storage } = {}) {
+async function openWorkbench(items, post, { read, storage, desktop } = {}) {
   const calls = [];
   const timers = new Map();
-  const page = browserFixture('index', { storage, fetchData(url, options = {}) {
+  const page = browserFixture('index', { storage, desktop, fetchData(url, options = {}) {
     calls.push({ url, method: options.method, body: options.body && JSON.parse(options.body) });
     const reply = read?.(url, options);
     if (reply !== undefined) return reply;
@@ -343,4 +344,65 @@ test('手机删除失败记录后，空闲的桌面队列也会收起', async ()
   items.pop();
   await timer.fn();
   assert.ok(page.id('queuePanel').classList.contains('hidden'));
+});
+
+test('微信解析中断后由用户逐篇导入，确认卡复用正文，便携版保留改贴入口', async () => {
+  const url = articleUrl;
+  let imports = 0;
+  const desktop = { async importWechatArticle(target) {
+    assert.equal(target, url);
+    imports++;
+    return { title: '手动导入标题', content: '用户确认的单篇正文' };
+  } };
+  const read = route => {
+    if (route === '/api/extract-article') return extractRedirectedArticle({ url });
+  };
+  for (const bridge of [undefined, desktop]) {
+    const page = await openWorkbench([], () => queued('new', 1), { desktop: bridge, read });
+    page.id('inputUrl').value = url;
+    await page.id('btnFetchUrl').fire('click');
+    const manual = page.id('btnImportWechat');
+    assert.equal(imports, 0);
+    assert.equal(manual.classList.contains('hidden'), !bridge);
+    assert.equal(page.id('btnSwitchToTextFromParse').classList.contains('hidden'), false);
+    if (!bridge) continue;
+    await manual.fire('click');
+    assert.equal(imports, 1);
+    assert.equal(page.id('confirmTitle').textContent, '手动导入标题');
+    await page.id('btnStartGenerate').fire('click');
+    assert.equal(page.calls.find(c => c.url === '/api/tasks').body.content, '用户确认的单篇正文');
+  }
+});
+
+test('队列中的微信人工导入沿用原任务和本机配置，保留工作台当前草稿', async () => {
+  const item = { ...queued('wechat', null), status: 'failed', stage: 'extract', error: { code: 'WECHAT_NO_CONTENT' },
+    input: { url: 'https://mp.weixin.qq.com/s?mid=42' } };
+  const page = await openWorkbench([item], () => queued(item.id, 1), { desktop: {
+    importWechatArticle: async url => {
+      assert.equal(url, item.input.url);
+      return { title: '离线文章', content: '已核对的正文' };
+    },
+  } });
+  page.id('inputUrl').value = '草稿';
+  await rowAction(page.id('queueList').children[0], '手动导入并续跑').fire('click');
+  const { body } = page.calls.find(c => c.url === '/api/tasks/wechat/resume');
+  assert.equal(body.content, '已核对的正文');
+  assert.ok(body.tts);
+  assert.equal(page.id('inputUrl').value, '草稿');
+});
+
+test('导入中编辑链接会关闭验证窗口，迟到的正文不会替换新输入', async () => {
+  let closed = 0;
+  const gate = Promise.withResolvers();
+  const page = await openWorkbench([], () => {}, { desktop: {
+    importWechatArticle: () => gate.promise, cancelWechatImport: async () => { closed++; },
+  } });
+  page.id('inputUrl').value = 'https://mp.weixin.qq.com/s/first';
+  const importing = page.id('btnImportWechat').fire('click');
+  page.id('inputUrl').value = 'https://example.org/next';
+  await page.id('inputUrl').fire('input');
+  assert.equal(closed, 1);
+  gate.resolve({ title: '旧文章', content: '旧正文' });
+  await importing;
+  assert.ok(page.id('confirmCard').classList.contains('hidden'));
 });

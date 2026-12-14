@@ -92,13 +92,14 @@ test('非法版本与非清单 JSON 触发回退', async () => {
 });
 
 test('GitHub 请求仅附版本和媒体类型，发布说明移除 Markdown 与敏感值', async () => {
+  const currentVersion = '1.2.1';
   const calls = [];
   const result = await check((url, options) => {
     calls.push([url, options]);
     if (url === official) throw new Error('DNS failure');
     return { tag_name: 'v1.2.2', html_url: releaseUrl, published_at: ' 2026-11-28 ',
       body: '## 变更\r\n\r\n* [指南](https://example.invalid/guide)\n1. 修复 <b>问题</b>\n- Bearer abcdefg' };
-  });
+  }, { currentVersion });
   assert.deepEqual(calls[1], [github, { method: 'GET', headers: {
     'User-Agent': 'InkCast/' + currentVersion, Accept: 'application/vnd.github+json',
   }, timeoutMs: 6000, maxBytes: 262144 }]);

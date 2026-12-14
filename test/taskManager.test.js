@@ -1,3 +1,4 @@
+const { articleUrl, extractRedirectedArticle } = require('./helpers/wechatVerification');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -598,7 +599,13 @@ test('取消合成会关闭连接并保留 cancelled 状态', async t => {
   assert.equal(queued.queuePosition, 1);
   assert.equal(manager.cancelTask(queued.id).status, 'cancelled');
   assert.equal(manager.cancelTask(id).status, 'cancelled');
-  await waitFor(() => fs.readdirSync(path.join(config.podcastsDir, id)), files => !files.length);
+  // An empty directory can precede the adapter opening its temporary output.
+  await waitFor(() => {
+    try { return manager.getRemovableTaskStatus(id); }
+    catch (error) {
+      if (error.code !== 'TASK_ALREADY_RUNNING') throw error;
+    }
+  }, status => status === 'cancelled');
   assert.equal(manager.getTask(id).status, 'cancelled');
   assert.equal(manager.getTask(id).error, null);
   assert.equal(count, 1);
@@ -2204,4 +2211,33 @@ test('删除微调任务只清断点与自己的暂存，新旧成品音频和�
   assert.deepEqual(next.listTasks().items, []);
   assert.deepEqual(next.getPodcast(id).sentences.map(line => line.text), ['修改过的字幕']);
   assert.ok(fs.readFileSync(path.join(dir, 'full_podcast.mp3')).length > 0);
+});
+
+test('微信投递可用人工导入的正文续跑原任务，检查凭据且无需再抓取', async t => {
+  let calls = 0;
+  const article = { title: '人工确认', content: '离线测试正文' };
+  let generated;
+  const { config, root, manager } = setup(t, {
+    extractor: async (params, opts) => {
+      calls++;
+      return extractRedirectedArticle(params, opts);
+    },
+    scriptGenerator: async input => { generated = input; return script; },
+    ttsProvider: await localProvider(t),
+  });
+  const credentials = { apiKey, baseURL: payload.baseURL };
+  const task = manager.createTask({ mode: 'url', url: articleUrl, ...credentials },
+    { inboxTaskId: 'wechat-inbox' });
+  const failed = await waitFor(() => manager.getTask(task.id), row => row.status === 'failed');
+  assert.equal(failed.error.code, 'WECHAT_ANTISPAM');
+  const restarted = createTaskManager(config);
+  assert.throws(() => restarted.resumeTask(task.id, { ...credentials, manualWechatImport: true, title: '测试', content: apiKey }), /敏感凭据/);
+  restarted.resumeTask(task.id, { ...credentials, manualWechatImport: true, ...article });
+  const done = await waitFor(() => restarted.getTask(task.id), row => row.status === 'completed');
+  assert.equal(done.id, 'wechat-inbox');
+  assert.equal(calls, 1);
+  assert.equal(generated.content, article.content);
+  assert.equal(generated.title, article.title);
+  assert.equal(done.input.url, articleUrl);
+  noLeaks(JSON.parse(fs.readFileSync(path.join(root, 'tasks', task.id + '.json'), 'utf8')), root);
 });

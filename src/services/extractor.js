@@ -7,7 +7,7 @@ const cheerio = require('cheerio');
 // 移动端微信内置浏览器 UA：微信公众号正文命中率最高
 const WECHAT_MOBILE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1 MicroMessenger/8.0.38';
-// 桌面浏览器 UA：作为通用网页与微信反爬时的重试策略
+// 普通页面的第一份响应缺少正文时使用桌面 UA 再尝试提取
 const DESKTOP_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -16,13 +16,13 @@ const MAX_CONTENT_LENGTH = 12000; // 截取上限，防止超长爆 token
 
 // 微信错误页特征 → 用户可理解的提示（命中即立刻报错，不再重试）
 const WECHAT_ERROR_MARKERS = [
-  ['该内容已被发布者删除', '文章已被发布者删除，无法获取正文'],
-  ['此内容因违规无法查看', '文章因违规无法查看，无法获取正文'],
-  ['此内容发送过后无法被查看', '文章已失效，无法获取正文'],
-  ['环境异常', '微信返回了反爬验证页（环境异常），请稍后重试；也可以直接把文章正文粘贴到"直接贴文字"生成播客'],
-  ['操作频繁', '微信提示操作频繁，请稍后重试；也可以直接把文章正文粘贴到"直接贴文字"生成播客'],
-  ['参数错误', '微信文章链接参数不完整或已失效，请重新复制文章链接'],
-  ['链接已过期', '微信文章链接已过期，请重新复制文章链接'],
+  [/[该此]内容已被发布者删除/, '文章已被发布者删除，无法获取正文'],
+  [/[该此]内容因违规无法查看/, '文章因违规无法查看，无法获取正文'],
+  [/此内容发送过后无法被查看/, '文章已失效，无法获取正文'],
+  [/参数错误/, '微信文章链接参数不完整或已失效，请重新复制文章链接'],
+  [/链接已过期/, '微信文章链接已过期，请重新复制文章链接'],
+  [/(?:当前)?(?:访问)?环境异常/, '微信提示环境异常。可以把文章正文粘贴到「直接贴文字」生成播客', 'WECHAT_ANTISPAM'],
+  [/操作(?:过于)?频繁/, '微信提示操作频繁，请稍后再试或把文章正文粘贴到「直接贴文字」生成播客', 'WECHAT_ANTISPAM'],
 ];
 
 /**
@@ -168,12 +168,63 @@ function assertPublicArticleTarget(rawUrl) {
   checkEndpoint(url.href, false);
 }
 
-/** 命中微信错误页时抛出带指引的错误 */
-function assertNotWechatErrorPage(url, html) {
-  if (!url.includes('mp.weixin.qq.com')) return;
-  for (const [marker, message] of WECHAT_ERROR_MARKERS) {
-    if (html.includes(marker)) {
-      throw new Error(message);
+function terminalArticleError(message, code) {
+  const error = upstreamError(message);
+  error.retryable = false;
+  if (code) error.code = code;
+  return error;
+}
+
+function wechatPageUrl(rawUrl) {
+  const url = URL.parse(rawUrl);
+  return url?.hostname.replace(/\.$/, '') === 'mp.weixin.qq.com' ? url : null;
+}
+
+function isWechatArticle(url) {
+  return Boolean(url && /^\/s(?:\/|$)/.test(url.pathname));
+}
+
+const verificationPaths = new Set(['/mp/wappoc_appmsgcaptcha', '/mp/verifycode']);
+function isWechatVerificationUrl(url) {
+  return url?.origin === 'https://mp.weixin.qq.com' && !url.username && !url.password && verificationPaths.has(url.pathname);
+}
+
+function stopAtWechatVerification(rawUrl) {
+  if (isWechatVerificationUrl(URL.parse(rawUrl))) {
+    throw terminalArticleError('微信要求完成安全验证。可以把文章正文粘贴到「直接贴文字」生成播客', 'WECHAT_ANTISPAM');
+  }
+}
+
+function articleHttpError(response, finalUrl, sourceUrl) {
+  if (!(response?.status >= 400)) return null;
+  const message = `文章服务器返回 HTTP ${response.status}`;
+  if (response.status === 429) {
+    const wechatUrl = wechatPageUrl(finalUrl);
+    if (wechatUrl && (isWechatArticle(wechatUrl) || isWechatArticle(wechatPageUrl(sourceUrl)))) {
+      return terminalArticleError('微信提示操作频繁（HTTP 429），请稍后再试或把文章正文粘贴到「直接贴文字」生成播客', 'WECHAT_ANTISPAM');
+    }
+  }
+  if (response.status < 500 || response.headers?.['retry-after'] != null) {
+    return terminalArticleError(`${message}。可以把文章正文粘贴到「直接贴文字」生成播客`);
+  }
+  return upstreamError(message);
+}
+
+/** 检查可见的微信系统提示，正文与脚本里的同名词不参与分类。 */
+function assertNotWechatErrorPage($) {
+  const articleSelector = '#js_content, article, .article-content, .post-content, .entry-content, #article-content';
+  if ($(articleSelector).text().trim().length >= MIN_CONTENT_LENGTH) return;
+  const notice = $('.weui-msg__title, .weui-msg__desc, #js_msg_title, .page_msg .text_area')
+    .filter((_, node) => !$(node).closest(articleSelector).length).text().trim();
+  const body = $('body');
+  if (!notice && body.text().trim().length >= MIN_CONTENT_LENGTH) return;
+  const text = notice || extractStructuredText(body.clone()) || $('title').text().trim();
+  // 无系统提示容器的简版页面只采信独立的首句，避免把短段落中的引用识别为错误。
+  const firstSentence = text.split(/[，。！？：,!:；;\s]/u, 1)[0];
+  for (const [marker, message, code] of WECHAT_ERROR_MARKERS) {
+    const match = marker.exec(text);
+    if (match && (notice || match[0] === firstSentence)) {
+      throw terminalArticleError(message, code);
     }
   }
 }
@@ -213,6 +264,7 @@ async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT
     if (signal?.aborted) throw abortError();
     if (publicOnly) assertPublicArticleTarget(current);
     else assertSafeFetchTarget(current);
+    stopAtWechatVerification(current);
     // B-F4：不使用 axios 的 timeout 选项（连接阶段失败时其内部定时器不会清理，会挟持事件循环）；
     // 每跳自管定时器，finally 清理定时器和外部取消监听。
     const controller = new AbortController();
@@ -241,7 +293,7 @@ async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT
       });
     } catch (error) {
       controller.signal.throwIfAborted();
-      throw error;
+      throw articleHttpError(error.response, current, url) || error;
     } finally {
       clearTimeout(hopTimer);
       signal?.removeEventListener('abort', onAbort);
@@ -259,7 +311,7 @@ async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT
       current = new URL(location, current).toString();
       continue;
     }
-    return response;
+    return { ...response, finalUrl: current };
   }
   throw upstreamError('抓取失败：重定向次数过多');
 }
@@ -273,16 +325,20 @@ async function fetchAndParse(url, userAgent, fetcher, options) {
   };
   const response = await fetcher(url, headers, options);
   if (options.signal?.aborted) throw abortError();
+  const finalUrl = response.finalUrl || url;
+  stopAtWechatVerification(finalUrl);
+  const httpError = articleHttpError(response, finalUrl, url);
+  if (httpError) throw httpError;
 
   const html = typeof response.data === 'string' ? response.data : String(response.data);
-  assertNotWechatErrorPage(url, html);
-
   const $ = cheerio.load(html);
   $('script, style, noscript, iframe, svg, nav, footer, header, .advertisement, .comment-section').remove();
+  const wechatUrl = wechatPageUrl(finalUrl);
+  if (wechatUrl) assertNotWechatErrorPage($);
 
   // 标题提取：微信专用选择器 → og:title → h1 → title 标签
   let title = '';
-  if (url.includes('mp.weixin.qq.com')) {
+  if (wechatUrl) {
     title =
       $('#activity-name').text().trim() ||
       $('h1.rich_media_title').text().trim() ||
@@ -300,7 +356,7 @@ async function fetchAndParse(url, userAgent, fetcher, options) {
 
   // 正文提取：微信专用容器 → 通用正文容器 → 段落聚合（均保留段落结构）
   let content = '';
-  if (url.includes('mp.weixin.qq.com')) {
+  if (wechatUrl) {
     const contentEl = $('#js_content');
     if (contentEl.length) {
       content = extractStructuredText(contentEl);
@@ -338,6 +394,13 @@ async function fetchAndParse(url, userAgent, fetcher, options) {
     content = paragraphs.join('\n\n').trim();
   }
 
+  if (wechatUrl && content.length < MIN_CONTENT_LENGTH) {
+    const articlePage = isWechatArticle(wechatUrl) &&
+      typeof response.data === 'string' && /^\s*</.test(html);
+    throw terminalArticleError('未能提取到微信文章正文。可以把文章正文粘贴到「直接贴文字」生成播客',
+      articlePage ? 'WECHAT_NO_CONTENT' : undefined);
+  }
+
   return {
     title: title.replace(/[\r\n\t]+/g, ' ').trim(),
     content,
@@ -362,8 +425,8 @@ async function extractArticleFromUrl(rawUrl, options = {}) {
   const candidates = [];
   let lastError = null;
 
-  // 策略一：微信移动端 UA；抓不到足够正文时再用桌面 UA 重试一次
-  for (const userAgent of [WECHAT_MOBILE_UA, DESKTOP_UA]) {
+  const userAgents = wechatPageUrl(url) ? [WECHAT_MOBILE_UA] : [WECHAT_MOBILE_UA, DESKTOP_UA];
+  for (const userAgent of userAgents) {
     try {
       const { title, content } = await fetchAndParse(url, userAgent, fetcher, { signal, publicOnly: options.publicOnly });
       if (signal?.aborted) throw abortError();
@@ -371,13 +434,9 @@ async function extractArticleFromUrl(rawUrl, options = {}) {
       if (content && content.length >= MIN_CONTENT_LENGTH) break;
     } catch (error) {
       if (signal?.aborted) throw abortError();
-      if (error.name === 'AbortError') throw error;
-      // 微信明确报错（被删除/反爬/链接失效）无需重试策略，直接抛出
-      if (error.message && WECHAT_ERROR_MARKERS.some(([, msg]) => msg === error.message)) {
-        error.statusCode = 502;
-        throw error;
-      }
-      lastError = error;
+      if (error.name === 'AbortError' || error.statusCode === 400) throw error;
+      lastError = articleHttpError(error.response, error.response?.finalUrl || url, url) || error;
+      if (lastError.retryable === false) throw lastError;
     }
   }
 
@@ -430,5 +489,6 @@ module.exports = {
   assertSafeFetchTarget,
   assertPublicArticleTarget,
   defaultFetcher,
+  isWechatVerificationUrl,
   MAX_CONTENT_LENGTH,
 };

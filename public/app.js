@@ -49,7 +49,7 @@
     ignoredUpdateVersion: 'ai_podcast_ignored_update_version',
   };
 
-  const DEFAULT_APP_VERSION = '1.2.1';
+  const DEFAULT_APP_VERSION = '1.2.2';
   const OFFICIAL_DOWNLOAD_URL = 'https://podcast.ai955.xyz/#onboarding';
   const OFFICIAL_RELEASE_URL = 'https://github.com/Alex-955/Podcast-Generator/releases/latest';
   const WELCOME_SAMPLE_META = [
@@ -307,6 +307,7 @@
     podcastStyle: normalizePodcastStyleClient(readStorage(STORAGE_KEYS.podcastStyle)),
     input: window.InputSource.createState(),
     imageSlices: [],
+    importingWechatPreview: false,
     extractingImages: false,
     extractAbortController: null,
     extractTimer: null,
@@ -503,6 +504,7 @@
     parseErrorText: document.getElementById('parseErrorText'),
     btnOpenVisionFromParse: document.getElementById('btnOpenVisionFromParse'),
     btnSwitchToTextFromParse: document.getElementById('btnSwitchToTextFromParse'),
+    btnImportWechat: document.getElementById('btnImportWechat'),
     btnRetryParseUrl: document.getElementById('btnRetryParseUrl'),
 
     studioRail: document.querySelector('.studio-rail'),
@@ -851,15 +853,29 @@
     if (previewSpan) previewSpan.textContent = '预览并确认';
   }
 
+  function canImportWechat(url, code) {
+    if (!window.inkcastDesktop?.importWechatArticle || !['WECHAT_ANTISPAM', 'WECHAT_NO_CONTENT'].includes(code)) return false;
+    let target;
+    try { target = new URL(url); } catch { return false; }
+    return target.origin === 'https://mp.weixin.qq.com' && !target.username && !target.password &&
+      (target.pathname === '/s' && target.search.length > 1 || /^\/s\/[\w-]+$/.test(target.pathname));
+  }
+
+  function cancelWechatPreview() {
+    if (state.importingWechatPreview) void window.inkcastDesktop?.cancelWechatImport?.().catch(() => {});
+  }
+
   function hideParseError() {
     dom.parseErrorBanner.classList.add('hidden');
     dom.parseErrorText.textContent = '';
+    dom.btnImportWechat.classList.add('hidden');
     dom.inputUrl.classList.remove('is-invalid');
     dom.inputText.classList.remove('is-invalid');
     if (dom.btnOpenVisionFromParse) dom.btnOpenVisionFromParse.classList.add('hidden');
   }
 
-  function showParseError(message, fieldEl, { source = state.uiInputTab, showVisionConfig = false } = {}) {
+  function showParseError(message, fieldEl, { source = state.uiInputTab, showVisionConfig = false, manualImport = false } = {}) {
+    dom.btnImportWechat.classList.toggle('hidden', !manualImport);
     dom.parseErrorText.textContent = message;
     dom.parseErrorBanner.classList.remove('hidden');
     if (fieldEl) fieldEl.classList.add('is-invalid');
@@ -877,6 +893,7 @@
 
   function switchTab(mode, { immediateIndicator = false } = {}) {
     const uiMode = ['url', 'text', 'image'].includes(mode) ? mode : 'url';
+    if (uiMode !== 'url') cancelWechatPreview();
     state.uiInputTab = uiMode;
     window.InputSource.setMode(state.input, uiMode === 'url' ? 'url' : 'text');
 
@@ -1250,7 +1267,7 @@
     return data.data;
   }
 
-  async function handleFetchUrl() {
+  async function handleFetchUrl({ manual = false } = {}) {
     const url = dom.inputUrl.value.trim();
     if (parseUrlLines(url).length > 1) return;
     if (!url) {
@@ -1272,8 +1289,9 @@
     invalidateConfirmedDraft();
     setParseLoading(true);
 
+    state.importingWechatPreview = manual;
     try {
-      const data = await apiJson('/api/extract-article', {
+      const data = manual ? await window.inkcastDesktop.importWechatArticle(url) : await apiJson('/api/extract-article', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url }),
@@ -1297,12 +1315,17 @@
         url,
         title: data.title || '',
         content: data.content,
-        length: data.length,
+        length: data.content.length,
         truncated: Boolean(data.truncated),
       }, { recommendStyle: true });
     } catch (err) {
-      showParseError(err.message || '抓取文章失败，建议切换到「直接贴正文」粘贴文章内容', dom.inputUrl);
+      if (state.uiInputTab === 'url' && dom.inputUrl.value.trim() === url) {
+        const manualImport = manual || canImportWechat(url, err.code);
+        showParseError(manual ? safeTaskText(err.message) || '手动导入未完成' :
+          err.message || '抓取文章失败，可改贴正文', dom.inputUrl, { manualImport });
+      }
     } finally {
+      state.importingWechatPreview = false;
       window.InputSource.finishOperation(state.input, opSeq);
       setParseLoading(false);
     }
@@ -1722,7 +1745,8 @@
         if (state.uiInputTab === 'url' && dom.inputUrl.value === raw) dom.inputUrl.value = failed.join('\n');
         showToast(`成功 ${lines.length - failed.length} 篇，失败 ${failed.length} 篇${full ? ' · 队列已满（最多 20 篇）' : ''}`);
       } else {
-        const task = await postTask({ mode: 'text', sourceType: draft.mode, title: draft.title, content: draft.content }, settings);
+        const task = await postTask({ mode: 'text', sourceType: draft.mode, title: draft.title, content: draft.content,
+          ...(draft.truncated && { sourceTruncated: true }) }, settings);
         if (draft === state.confirmedDraft) {
           if (draft.mode === 'url') dom.inputUrl.value = '';
           else {
@@ -1942,6 +1966,11 @@
       const actions = document.createElement('div');
       actions.className = 'queue-row-actions';
       actions.appendChild(button);
+      if (task.status === 'failed' && canImportWechat(task.input?.url, task.error?.code)) {
+        const manual = createActionBtn('手动导入并续跑', 'btn btn-subtle btn-sm', () => changeQueuedTask(task, false, true));
+        manual.disabled = button.disabled;
+        actions.appendChild(manual);
+      }
       if (!pending) {
         const remove = createActionBtn('删除', 'btn btn-ghost btn-sm', () => deleteQueueRecords([task]));
         remove.disabled = button.disabled;
@@ -2108,7 +2137,7 @@
     return btn;
   }
 
-  async function changeQueuedTask(task, cancel) {
+  async function changeQueuedTask(task, cancel, importWechat = false) {
     if (state.queueActions.has(task.id)) return;
     state.queueActions.add(task.id);
     renderQueue();
@@ -2119,7 +2148,12 @@
         const tts = task.targetPodcastId && !state.ttsOverrides.has(task.id)
           ? buildResynthesizeTtsPayload(task) : buildTtsPayload();
         if (!task.targetPodcastId && !state.speedOverrides.has(task.id)) delete tts.speechSpeed;
-        options.body = JSON.stringify(task.targetPodcastId ? { tts } : { ...buildCredsPayload(), tts });
+        const payload = task.targetPodcastId ? { tts } : { ...buildCredsPayload(), tts };
+        if (importWechat) {
+          const article = await window.inkcastDesktop.importWechatArticle(task.input.url);
+          Object.assign(payload, { manualWechatImport: true, title: article.title, content: article.content, sourceTruncated: article.truncated === true });
+        }
+        options.body = JSON.stringify(payload);
       }
       const result = await apiJson(`/api/tasks/${encodeURIComponent(task.id)}/${cancel ? 'cancel' : 'resume'}`, options);
       state.ttsOverrides.delete(task.id);
@@ -5709,6 +5743,7 @@
     window.addEventListener('resize', () => positionTabIndicator(true));
 
     dom.inputUrl.addEventListener('input', () => {
+      cancelWechatPreview();
       updateGenerateControls();
       if (state.input.mode !== 'url') {
         window.InputSource.setMode(state.input, 'url');
@@ -5736,6 +5771,7 @@
     dom.inputText.addEventListener('input', handleTextEdit);
 
     dom.btnFetchUrl.addEventListener('click', handleFetchUrl);
+    dom.btnImportWechat.addEventListener('click', () => handleFetchUrl({ manual: true }));
     dom.btnRetryParseUrl.addEventListener('click', handleFetchUrl);
     dom.btnSwitchToTextFromParse.addEventListener('click', () => {
       switchTab('text');
@@ -6099,6 +6135,7 @@
       }
     });
     window.addEventListener('pagehide', (e) => {
+      cancelWechatPreview();
       window.clearTimeout(state.inbox.timer);
       stopPolling();
       state.pageHidden = true;
