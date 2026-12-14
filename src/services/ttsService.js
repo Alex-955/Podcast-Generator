@@ -176,7 +176,7 @@ function pauseBefore(previous, current) {
 }
 
 /** Measure the speech, intro and pauses that will actually be written by the merger. */
-function buildSentenceTimeline(entries, { gapSeconds, introPath } = {}) {
+function buildSentenceTimeline(entries, { gapSeconds, introPath, includeIntro = introPath !== undefined } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error('没有可合成的台词');
   }
@@ -196,7 +196,7 @@ function buildSentenceTimeline(entries, { gapSeconds, introPath } = {}) {
     return durationSeconds;
   });
 
-  const intro = selectIntro(format, introPath);
+  const intro = includeIntro === true ? selectIntro(format, introPath) : undefined;
   const boundarySeconds = entries.slice(1).map((entry, i) => gapSeconds ?? pauseBefore(entries[i], entry));
   const pauses = planSentenceGaps(format, boundarySeconds, gapSeconds);
   let cursor = intro?.durationSeconds ?? 0;
@@ -334,7 +334,7 @@ async function synthesizeDialogueScript(dialogueList, workDir, voiceMapping, opt
     }
   }
 
-  const { sentences, ...timeline } = buildSentenceTimeline(entries, { introPath: options.introPath });
+  const { sentences, ...timeline } = buildSentenceTimeline(entries, { introPath: options.introPath, includeIntro: options.includeIntro });
   const dialogue = sentences.map((sentence, index) => ({
     ...sentence, filePath: entries[index].filePath, fileSize: entries[index].fileSize,
   }));

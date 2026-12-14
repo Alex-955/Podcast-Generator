@@ -81,7 +81,7 @@ test('批量提交逐条等待，部分失败保留待重试链接；满额后�
   first.resolve();
   await submitting;
   assert.deepEqual(submitted.map(b => b.url), ['https://a.example', 'https://full.example', 'https://b.example']);
-  assert.ok(submitted.every(b => b.mode === 'url' && b.tts && b.podcastStyle === 'deep_dive'));
+  assert.ok(submitted.every(b => b.mode === 'url' && b.tts && b.podcastStyle === 'auto'));
   assert.equal(input.value, '无效行\nhttps://full.example');
   assert.match(page.id('toastStack').children.at(-1).textContent, /成功 2 篇，失败 2 篇.*最多 20 篇/);
 });
@@ -275,4 +275,33 @@ test('排队恢复使用本机凭据，任务列表只显示域名并遮盖错�
   await row.children[1].fire('click');
   assert.equal(body.tts.apiKey, apiKey);
   assert.ok(!Object.hasOwn(body, 'apiKey'));
+});
+
+test('批量指定风格独立于单篇选择，推荐失败给出手动提示并沿用单篇风格', async () => {
+  const storage = new Map([['ai_podcast_script_style', 'dialogue']]);
+  const submitted = [];
+  const page = await openWorkbench([], (_url, body) => {
+    submitted.push(body);
+    return queued('生成' + submitted.length, null);
+  }, { storage, read(url) {
+    if (url === '/api/recommend-style') throw new Error('upstream fixture detail');
+  } });
+  assert.equal(page.find('#batchStyle option')[0].value, 'auto');
+  page.id('inputUrl').value = 'https://a.example\nhttps://b.example';
+  await page.id('inputUrl').fire('input');
+  const batch = page.id('batchStyle');
+  batch.value = 'debate';
+  await batch.fire('change');
+  await page.id('btnBatchGenerate').fire('click');
+  assert.deepEqual(submitted.map(b => b.podcastStyle), ['debate', 'debate']);
+
+  await page.id('tabBtnText').fire('click');
+  page.id('inputText').value = '一篇独立的短文';
+  await page.id('btnPreviewText').fire('click');
+  await flush();
+  assert.match(page.id('confirmStyleDesc').textContent, /自动推荐暂不可用，可手动切换/);
+  assert.doesNotMatch(page.id('confirmStyleDesc').textContent, /upstream/);
+  await page.id('btnStartGenerate').fire('click');
+  assert.equal(submitted.at(-1).podcastStyle, 'dialogue');
+  assert.equal(storage.get('inkcast_batch_style'), 'debate');
 });

@@ -325,7 +325,7 @@ test('已锁定的生产依赖仍须排除开发文件，外置播客目录必�
 
 test('桌面运行环境仅用于开发构建，版本、许可证与双端发布契约一致', () => {
   const pkg = require('../package.json'), lock = require('../package-lock.json');
-  assert.equal(pkg.version, '1.2.0');
+  assert.equal(pkg.version, '1.2.1');
   assert.equal(pkg.version, lock.version);
   assert.equal(pkg.license, 'GPL-3.0-only');
   assert.equal(pkg.main, 'electron/main.js');
@@ -348,7 +348,10 @@ test('桌面运行环境仅用于开发构建，版本、许可证与双端发�
     'artifactName: InkCast-v${version}-mac-${arch}.dmg', 'artifactName: InkCast-v${version}-win-${arch}-setup.exe']) {
     assert.ok(builder.includes(value), value);
   }
-  const workflow = read('.github/workflows/release.yml');
+  const workflow = read('.github/workflows/release.yml').replace(/\r\n/g, '\n');
+  for (const arch of ['arm64', 'x64']) {
+    assert.ok(workflow.includes('name: desktop-mac-' + arch + '\n          path: dist/InkCast-v*-mac-' + arch + '.dmg'));
+  }
   for (const part of ['needs: [portable, desktop-mac, desktop-win]', 'name: inkcast-release',
     'dist/InkCast-v*-mac-*.dmg', 'dist/InkCast-v*-win-*-setup.exe', 'dist/InkCast-v*-portable.zip',
     'dist/InkCast-v*-portable.tar.gz', 'sha256sum -c', 'action-gh-release@v2']) {

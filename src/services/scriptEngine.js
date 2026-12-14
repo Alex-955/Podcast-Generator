@@ -7,14 +7,14 @@ const LLM_TIMEOUT_MS = 180000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const PODCAST_STYLES = Object.freeze(['deep_dive', 'dialogue', 'debate']);
 
-function normalizePodcastStyle(value) {
+function normalizePodcastStyle(value, { allowAuto = false } = {}) {
   if (value === undefined) return 'deep_dive';
   if (typeof value === 'string') {
     const style = value.trim().toLowerCase();
     if (!style) return 'deep_dive';
-    if (PODCAST_STYLES.includes(style)) return style;
+    if (PODCAST_STYLES.includes(style) || (allowAuto && style === 'auto')) return style;
   }
-  throw new InputError('节目风格仅支持深度主讲（deep_dive）、轻松对谈（dialogue）或正反交锋（debate）');
+  throw new InputError('节目风格仅支持' + (allowAuto ? '自动推荐（auto）、' : '') + '深度主讲（deep_dive）、轻松对谈（dialogue）或正反交锋（debate）');
 }
 
 const DEEP_DIVE_BUDGETS = [
@@ -28,9 +28,9 @@ function deepDivePacing(content, leadSpeaker, cohost) {
   const length = (content.match(/[\p{L}\p{N}]/gu) || []).length;
   const budget = DEEP_DIVE_BUDGETS.find(tier => length <= tier.maxLength);
   return `【深度主讲：拾声集沉浸拆解风格】
-- 本集由${leadSpeaker}主讲，承担全篇约 65%–75% 字数。每条主讲台词约 60–120 字，讲完整一个观点及其依据，避免一口气念超过 150 字。
-- ${cohost}承担其余约 25%–35% 字数。每次接话都给出自己的判断或有依据的追问，至少主动推进一个议题，例如从原文案例里指出一个尚未解释的矛盾。禁止少于约 18 字的纯功能短问。
-- 开头轻轻点出拾声集，马上抛出原文中一个具体、略反直觉的事实或场景。承接对方刚说的细节自然转折，别反复套用口头禅。禁用报幕腔和「接下来我们要探讨」「1. 2. 3.」式编号。
+- 本集由${leadSpeaker}主讲，承担全篇约 65%–75% 字数。每条主讲台词约 55–95 字，单条不得超过 120 字。把信息密集的观点拆成几轮接话，保留原文的依据、细节和限定条件。
+- ${cohost}承担其余约 25%–35% 字数。听到抽象概念时，用贴切的生活类比或一句大白话讲清它对听众意味着什么，再用自己的判断或有依据的追问主动推进议题。禁止少于约 18 字的纯功能短问。
+- 开头轻轻点出拾声集，马上抛出原文中一个具体、略反直觉的事实或场景。换题时，让新议题的第一条台词用一句自然的听觉路标承上启下，比如以「换个角度」「另一方面」「回到开头」起句，紧接上文的细节；只在确实转场时用，避免重复。禁用报幕腔和「接下来我们要探讨」「1. 2. 3.」式编号。
 - 围绕 ${budget.topics} 个议题展开，优先讲清原文里的关键案例、因果与限定条件。目标 ${budget.lines} 条 dialogue 台词，共约 ${budget.words} 字。结尾留给听众一句可带走的判断，再用「感谢收听拾声集，我们下期见」告别。
 - 原文忠实、合法 JSON 优先于议题与案例覆盖，覆盖优先于篇幅目标。材料薄时允许提前收束，不能注水或编造。`;
 }

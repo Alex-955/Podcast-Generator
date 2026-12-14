@@ -73,7 +73,7 @@ for (const style of ['dialogue', 'debate']) test(style + ' 创建与续跑同步
       return script;
     },
   });
-  const invalid = { statusCode: 400, message: '节目风格仅支持深度主讲（deep_dive）、轻松对谈（dialogue）或正反交锋（debate）' };
+  const invalid = { statusCode: 400, message: '节目风格仅支持自动推荐（auto）、深度主讲（deep_dive）、轻松对谈（dialogue）或正反交锋（debate）' };
   for (const podcastStyle of [null, 123, 'unknown']) {
     assert.throws(() => manager.createTask({ ...payload, podcastStyle }), invalid);
   }
@@ -100,6 +100,75 @@ for (const style of ['dialogue', 'debate']) test(style + ' 创建与续跑同步
   for (const artifact of [done, done.podcast, JSON.parse(fs.readFileSync(recordPath)), meta, restarted.listPodcasts().items[0]]) {
     assert.equal(artifact.podcastStyle, style);
   }
+});
+
+test('自动风格推荐失败后默默回退，剧本失败重启、续跑与微调沿用已保存的决定', async t => {
+  const llmRequest = t.mock.fn(async () => response({ error: { message: apiKey } }, 503));
+  const styles = [];
+  const checkpointStyles = [];
+  const { manager, config, root } = setup(t, {
+    llmRequest, ttsProvider: await localProvider(t),
+    scriptGenerator({ podcastStyle }) {
+      checkpointStyles.push(readRecord(id).podcastStyle);
+      styles.push(podcastStyle);
+      if (styles.length === 1) throw new Error('离线模拟剧本中断');
+      return script;
+    },
+  });
+  const { id } = manager.createTask({ ...payload, podcastStyle: 'auto' });
+  const readRecord = taskId => JSON.parse(fs.readFileSync(path.join(config.tasksDir, taskId + '.json')));
+  const failed = await waitFor(() => manager.getTask(id), task => task.status === 'failed');
+  assert.equal(failed.error.message, '离线模拟剧本中断');
+  assert.equal(readRecord(id).podcastStyle, 'deep_dive');
+  assert.equal(readRecord(id).script, null);
+  const reopened = createTaskManager(config);
+  const resumed = reopened.resumeTask(id, { apiKey, baseURL: payload.baseURL, podcastStyle: 'auto' });
+  assert.equal(resumed.podcastStyle, 'deep_dive');
+  const finished = taskId => waitFor(() => reopened.getTask(taskId), task => task.status === 'completed');
+  const first = await finished(id);
+  const edit = reopened.resynthesizePodcast(id, { baseVersion: null, dialogue: script.dialogue });
+  const edited = await finished(edit.id);
+  const meta = JSON.parse(fs.readFileSync(path.join(config.podcastsDir, id, 'meta.json')));
+  for (const artifact of [first, first.podcast, edited, edited.podcast, meta, readRecord(id), readRecord(edit.id)]) {
+    assert.equal(artifact.podcastStyle, 'deep_dive');
+    noLeaks(artifact, root);
+  }
+  assert.deepEqual(styles, ['deep_dive', 'deep_dive']);
+  assert.deepEqual(checkpointStyles, styles);
+  assert.equal(llmRequest.mock.callCount(), 1);
+});
+
+for (const cancel of [false, true]) test(cancel ? '推荐期间取消任务会中止传输并保留待决策状态' : '推荐超时仍以深度主讲完成任务', async t => {
+  const started = Promise.withResolvers();
+  const llmRequest = t.mock.fn((_url, { signal }) => {
+    started.resolve(signal);
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  });
+  const scriptGenerator = t.mock.fn(() => script);
+  const { manager } = setup(t, {
+    llmRequest, scriptGenerator, ttsProvider: await localProvider(t),
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { id } = manager.createTask({ ...payload, podcastStyle: 'auto' });
+  const signal = await started.promise;
+  if (cancel) manager.cancelTask(id);
+  else t.mock.timers.tick(25000);
+  t.mock.timers.reset();
+  assert.equal(signal.aborted, true);
+  if (cancel) {
+    await manager.shutdown();
+    const stopped = manager.getTask(id);
+    assert.equal(stopped.status, 'cancelled');
+    assert.equal(stopped.podcastStyle, 'auto');
+    assert.equal(stopped.error, null);
+    assert.equal(scriptGenerator.mock.callCount(), 0);
+  } else {
+    const finished = await waitFor(() => manager.getTask(id), task => task.status === 'completed');
+    assert.equal(finished.error, null);
+    assert.equal(finished.podcast.podcastStyle, 'deep_dive');
+    assert.equal(scriptGenerator.mock.calls[0].arguments[0].podcastStyle, 'deep_dive');
+  }
+  assert.equal(llmRequest.mock.callCount(), 1);
 });
 
 test('重新打开与微调沿用生成时的主讲，成品时长与逐句字幕一致', async t => {

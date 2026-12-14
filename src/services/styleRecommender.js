@@ -29,7 +29,7 @@ async function recommendPodcastStyle(payload = {}, options = {}) {
         { role: 'user', content: JSON.stringify({ title, content: sample }) },
       ],
       temperature: 0.1,
-      max_tokens: 160,
+      max_tokens: 512,
       response_format: { type: 'json_object' },
     }),
     allowPrivateEndpoint,

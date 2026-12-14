@@ -14,8 +14,8 @@
   const INTRO_DURATION_MS = 2300;
   const OUTRO_DURATION_MS = 2600;
   const BGM_INTRO_GAIN = 0.34;
-  const BGM_LEAD_SECONDS = 0.2;
-  const BGM_DUCK_GAIN = 0.105;
+  const BGM_LEAD_SECONDS = 0.4;
+  const BGM_DUCK_GAIN = 0.165;
   const BGM_OUTRO_GAIN = 0.24;
 
   function readBgmMode() {
@@ -266,6 +266,7 @@
     let bgmGain = null;
     let bgmSource = null;
     let recordedBedRequest = null;
+    let pendingResume = null;
 
     const bgmBuffers = new Map();
     const bgmPromises = new Map();
@@ -321,7 +322,8 @@
       }
     }
 
-    function clearTimers() {
+    function clearPendingPlayback() {
+      recordedBedRequest = null;
       if (introTimer) {
         window.clearTimeout(introTimer);
         introTimer = null;
@@ -343,6 +345,14 @@
         analyzeAbortController = null;
       }
       analyzingPodcastKey = null;
+    }
+
+    function resumeContext(ctx) {
+      if (ctx.state !== 'suspended' && ctx.state !== 'interrupted') return;
+      if (!pendingResume) {
+        pendingResume = ctx.resume().catch(() => {}).finally(() => { pendingResume = null; });
+      }
+      return pendingResume;
     }
 
     async function ensureContext() {
@@ -385,13 +395,7 @@
         bgmGain.connect(audioCtx.destination);
       }
 
-      if (audioCtx.state === 'suspended') {
-        try {
-          await audioCtx.resume();
-        } catch {
-          // Ignore resume failures outside user gestures
-        }
-      }
+      await resumeContext(audioCtx);
 
       return audioCtx;
     }
@@ -473,7 +477,7 @@
       if (!ctx || token !== playToken) return false;
       const buf = await getBgmBuffer(style);
       if (!buf || token !== playToken || style !== bgmMode) return false;
-      if (recordedRequest && (recordedRequest !== recordedBedRequest || audioEl.paused || audioEl.ended ||
+      if (recordedRequest && (recordedRequest !== recordedBedRequest || ctx.state !== 'running' || audioEl.paused || audioEl.ended ||
           audioEl.currentTime < firstSentenceStart() - BGM_LEAD_SECONDS)) return false;
 
       stopBgmImmediate();
@@ -549,7 +553,7 @@
 
     function loadPodcast(podcast) {
       playToken += 1;
-      clearTimers();
+      clearPendingPlayback();
       cancelPendingAnalysis();
       stopBgmImmediate();
       setPhase('idle');
@@ -573,20 +577,31 @@
 
     // Follow media time so pauses, buffering, playback speed and scrubbing move
     // the hand-off with the recorded audio instead of a wall-clock timeout.
-    function syncRecordedBed(currentTime) {
+    async function syncRecordedBed(currentTime) {
       if (phase !== 'playing' || audioEl.paused || audioEl.ended || bgmMode === 'off') return;
       if (currentTime < firstSentenceStart() - BGM_LEAD_SECONDS) {
         recordedBedRequest = null;
         stopBgmImmediate();
         return;
       }
+      if (audioCtx && audioCtx.state !== 'running') {
+        recordedBedRequest = null;
+        resumeContext(audioCtx);
+        return;
+      }
       if (recordedBedRequest?.style === bgmMode && recordedBedRequest.token === playToken) return;
-      recordedBedRequest = { style: bgmMode, token: playToken };
+      const request = { style: bgmMode, token: playToken };
+      recordedBedRequest = request;
       if (bgmSource && bgmSource.buffer === bgmBuffers.get(bgmMode)) {
         duckBgm(0.35);
         return;
       }
-      return startBgmAtGain(bgmMode, BGM_DUCK_GAIN, 0.4, playToken, recordedBedRequest);
+      try {
+        if (await startBgmAtGain(bgmMode, BGM_DUCK_GAIN, 0.6, playToken, request)) return;
+      } catch {
+        // Native playback can continue while Web Audio recovers.
+      }
+      if (recordedBedRequest === request) recordedBedRequest = null;
     }
 
     function syncTime(currentTime) {
@@ -606,7 +621,7 @@
     async function requestPlay({ skipIntro = false } = {}) {
       if (!audioEl?.src) return;
       const token = ++playToken;
-      clearTimers();
+      clearPendingPlayback();
       await ensureContext();
       if (token !== playToken) return;
 
@@ -661,7 +676,7 @@
 
     function requestPause() {
       playToken += 1;
-      clearTimers();
+      clearPendingPlayback();
       if (audioEl && !audioEl.paused) {
         audioEl.pause();
       }
@@ -678,7 +693,7 @@
     }
 
     function handleAudioPlay() {
-      clearTimers();
+      clearPendingPlayback();
       setPhase('playing');
       if (currentPodcast && !currentSentenceGains) {
         analyzePodcast(currentPodcast);
@@ -694,13 +709,13 @@
       if (phase === 'intro' || phase === 'outro') return;
       if (audioEl?.ended) return;
       playToken += 1;
-      clearTimers();
+      clearPendingPlayback();
       fadeOutBgm(0.25);
       setPhase('idle');
     }
 
     function handleAudioEnded() {
-      clearTimers();
+      clearPendingPlayback();
       if (bgmMode === 'off' || !bgmSource || !audioCtx || !bgmGain) {
         stopBgmImmediate();
         setPhase('idle');
@@ -733,7 +748,7 @@
       if (bgmMode === 'off') {
         if (phase === 'intro' || phase === 'outro') {
           playToken += 1;
-          clearTimers();
+          clearPendingPlayback();
           stopBgmImmediate();
           if (phase === 'intro' && audioEl?.src) {
             setPhase('playing');
@@ -781,7 +796,7 @@
 
     function suspend() {
       playToken += 1;
-      clearTimers();
+      clearPendingPlayback();
       cancelPendingAnalysis();
       stopBgmImmediate();
       if (audioEl && !audioEl.paused) {
@@ -799,7 +814,7 @@
 
     function dispose() {
       playToken += 1;
-      clearTimers();
+      clearPendingPlayback();
       cancelPendingAnalysis();
       stopBgmImmediate();
       bgmBuffers.clear();

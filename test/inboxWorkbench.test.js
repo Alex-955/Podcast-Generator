@@ -57,6 +57,8 @@ test('手机批量链接部分失败仍投递后续行，正文无需配置；�
   const urls = page.id('mInboxUrls');
   urls.value = 'https://a.example/s?mid=1\n坏行\nhttps://reject.example\nhttps://b.example';
   await page.id('mInboxForm').fire('submit');
+  assert.equal(page.find('#mInboxStyle option')[0].value, 'auto');
+  assert.ok(posts.every(p => p.podcastStyle === 'auto'));
   assert.deepEqual(posts.map(p => p.url), ['https://a.example/s?mid=1', 'https://reject.example', 'https://b.example']);
   assert.match(page.id('mInboxResult').textContent, /成功 2 篇，失败 2 篇/);
   assert.equal(urls.value, '坏行\nhttps://reject.example');

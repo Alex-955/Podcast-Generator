@@ -25,7 +25,7 @@ test('风格推荐以固定规则取首尾样本，请求 JSON 并识别三种�
       assert.equal(args.headers.Authorization, 'Bearer ' + apiKey);
       const body = JSON.parse(args.body);
       assert.equal(body.temperature, 0.1);
-      assert.equal(body.max_tokens, 160);
+      assert.equal(body.max_tokens, 512);
       assert.deepEqual(body.response_format, { type: 'json_object' });
       assert.equal(body.messages[0].role, 'system');
       assert.match(body.messages[0].content, /deep_dive.*7:3/);
@@ -54,7 +54,7 @@ test('风格推荐对无效 JSON、缺失或未知风格及未完成响应失败
   configureLlm(t);
   for (const data of [
     'invalid JSON', completion('非 JSON 正文'), completion('{"style":'), completion('null'), completion('[]'),
-    completion('{}'), category(''), category(' '), category(null), category(42), category('unknown'),
+    completion('{}'), category(''), category(' '), category(null), category(42), category('unknown'), category('auto'),
     { error: { message: apiKey }, ...category('dialogue') },
     { choices: [{ finish_reason: 'length', message: { content: '{"style":"dialogue"}' } }] },
     { choices: [{ finish_reason: 'content_filter', message: { content: '{"style":"dialogue"}' } }] },

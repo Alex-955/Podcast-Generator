@@ -89,6 +89,7 @@
               <p id="batchHint" class="batch-hint" role="status"></p>
               <div class="batch-actions">
                 <select id="batchStyle" class="field-select" aria-label="批量节目风格">
+                  <option value="auto">AI 自动推荐</option>
                   <option value="deep_dive">深度主讲</option><option value="dialogue">轻松对谈</option><option value="debate">正反交锋</option>
                 </select>
                 <button type="button" id="btnBatchGenerate" class="btn btn-primary">批量加入队列</button>
@@ -210,7 +211,7 @@
                 <span class="style-ai-tag hidden" data-style-ai-tag="debate">AI 推荐</span>
               </button>
             </div>
-            <span id="confirmStyleDesc" class="confirm-style-desc">7:3 主讲拆解 + 主持追问 · 沉浸式深度拆解</span>
+            <span id="confirmStyleDesc" class="confirm-style-desc" aria-live="polite">7:3 主讲拆解 + 主持追问 · 沉浸式深度拆解</span>
           </div>
 
           <div class="confirm-tools-row">
@@ -677,13 +678,13 @@
               <div class="form-field">
                 <span class="form-label">语音合成服务商</span>
                 <div class="provider-switcher" role="radiogroup" aria-label="语音合成服务商">
+                  <button type="button" class="provider-option" data-tts-provider="volcengine" role="radio" aria-checked="false">
+                    <span class="provider-name">火山 · 豆包 V3</span>
+                    <span class="provider-tag">拟真耐听首选</span>
+                  </button>
                   <button type="button" class="provider-option is-active" data-tts-provider="minimax" role="radio" aria-checked="true">
                     <span class="provider-name">MiniMax Speech</span>
-                    <span class="provider-tag">拟真推荐</span>
-                  </button>
-                  <button type="button" class="provider-option" data-tts-provider="volcengine" role="radio" aria-checked="false">
-                    <span class="provider-name">火山 · 豆包</span>
-                    <span class="provider-tag">拟真自然</span>
+                    <span class="provider-tag">多种音色</span>
                   </button>
                   <button type="button" class="provider-option" data-tts-provider="edge" role="radio" aria-checked="false">
                     <span class="provider-name">Edge 免费</span>
@@ -826,7 +827,7 @@
 
             <div class="settings-version-bar" aria-label="版本与更新">
               <div class="settings-version-main">
-                <span class="settings-version-label">当前版本 <strong id="settingsCurrentVersion">v1.2.0</strong></span>
+                <span class="settings-version-label">当前版本 <strong id="settingsCurrentVersion">v1.2.1</strong></span>
                 <label class="version-auto-check" for="settingAutoCheckUpdates">
                   <input type="checkbox" id="settingAutoCheckUpdates" checked>
                   <span>启动时自动检查更新</span>
@@ -1071,9 +1072,9 @@
 
         <div class="modal-scroll update-modal-scroll">
           <div class="update-version-compare">
-            <span id="updateCurrentVersionBadge" class="meta-pill">当前 v1.2.0</span>
+            <span id="updateCurrentVersionBadge" class="meta-pill">当前 v1.2.1</span>
             <span class="update-version-arrow" aria-hidden="true">→</span>
-            <span id="updateLatestVersionBadge" class="meta-pill is-update-target">最新 v1.2.0</span>
+            <span id="updateLatestVersionBadge" class="meta-pill is-update-target">最新 v1.2.1</span>
             <span id="updateReleaseDate" class="update-release-date hidden"></span>
           </div>
 

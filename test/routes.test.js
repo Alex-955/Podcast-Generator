@@ -9,7 +9,6 @@ const { Readable } = require('node:stream');
 const { setTimeout: delay } = require('node:timers/promises');
 const { extractArticle } = require('../src/services/extractor');
 const { makeMp3 } = require('./helpers/mp3Fixtures');
-const { synthesizeDialogueScript } = require('../src/services/ttsService');
 const { completion, response } = require('./helpers/llmFixture');
 const { browserFixture } = require('./helpers/browserFixture');
 const { upstreamError } = require('../src/services/providerHttp');
@@ -51,9 +50,6 @@ test.before(async () => {
       return extractArticle(params);
     },
     scriptGenerator: args => generate(args),
-    ttsSynthesizer(lines, workDir, voices, options) {
-      return synthesizeDialogueScript(lines, workDir, voices, { ...options, introPath: path.join(root, 'missing-intro.mp3') });
-    },
     ttsProvider: {
       id: 'offline', model: 'test',
       synthesizeToFile(args) {
@@ -277,8 +273,8 @@ test('前端只公开指定的 GET/HEAD 文件，运行目录只通过音频路�
   for (const method of ['POST', 'OPTIONS']) assert.equal((await fetch(base + '/app.js', { method })).status, 404);
 });
 
-test('创建、排队、取消、续跑、轮询成品、历史与外置静态音频', async () => {
-  const invalidStyle = '节目风格仅支持深度主讲（deep_dive）、轻松对谈（dialogue）或正反交锋（debate）';
+test('自动风格任务创建、排队、取消、续跑、轮询成品、历史与外置静态音频', async () => {
+  const invalidStyle = '节目风格仅支持自动推荐（auto）、深度主讲（deep_dive）、轻松对谈（dialogue）或正反交锋（debate）';
   const tasksDir = path.join(publicDir, 'custom-data', 'tasks');
   const taskFiles = () => fs.existsSync(tasksDir) ? fs.readdirSync(tasksDir) : [];
   const before = taskFiles();
@@ -289,13 +285,21 @@ test('创建、排队、取消、续跑、轮询成品、历史与外置静态�
     assert.equal((await request('tasks', 400, { ...payload, sourceType })).error, '来源类型仅支持 url、text 或 image');
   }
   assert.deepEqual(taskFiles(), before);
+  let recommendations = 0;
+  llmRequest = async (url, { headers, body }) => {
+    recommendations++;
+    assert.equal(url, baseURL + '/v1/chat/completions');
+    assert.equal(headers.Authorization, 'Bearer ' + apiKey);
+    assert.equal(JSON.parse(body).model, 'offline-model');
+    return response(completion('{"style":"debate"}'));
+  };
   generate = ({ signal }) => new Promise((resolve, reject) => {
     signal.addEventListener('abort', () => reject(new Error('迟到的上游失败')), { once: true });
   });
-  const { data: task } = await request('tasks', 202, { ...payload, podcastStyle: ' DEBATE ', sourceType: 'image' });
+  const { data: task } = await request('tasks', 202, { ...payload, podcastStyle: ' AUTO ', model: 'offline-model', sourceType: 'image' });
   const route = 'tasks/' + task.id;
   assert.equal(task.status, 'running');
-  assert.equal(task.podcastStyle, 'debate');
+  assert.equal(task.podcastStyle, 'auto');
   assert.equal(task.sourceType, 'image');
   const { data: waiting } = await request('tasks', 202, payload);
   assert.equal(waiting.queuePosition, 1);
@@ -332,6 +336,8 @@ test('创建、排队、取消、续跑、轮询成品、历史与外置静态�
   const detail = (await request('podcasts/' + task.id, 200)).data;
   assert.deepEqual(completed.podcast, detail);
   assert.equal(detail.podcastStyle, 'debate');
+  assert.equal(recommendations, 1);
+  assert.equal(detail.sentences[0].startTime, 0);
   assert.equal(detail.sourceType, 'image');
   const { id, sourceType, ttsProvider, ttsModel, voiceMapping } = (await request('podcasts', 200)).data.items[0];
   assert.deepEqual({ id, sourceType, ttsProvider, ttsModel, voiceMapping }, {
@@ -1107,7 +1113,7 @@ test('推荐风格路由返回脱敏结果，无效输入或上游风格分别�
   llmRequest = t.mock.fn(async (url, options) => {
     assert.equal(url, baseURL + '/v1/chat/completions');
     const body = JSON.parse(options.body);
-    assert.equal(body.max_tokens, 160);
+    assert.equal(body.max_tokens, 512);
     return response(completion(JSON.stringify({ style, reason: '适合聊天 ' + apiKey + ' /Users/private/file' })));
   });
   const body = { apiKey, baseURL, title: '原始标题', content: '这里是推荐测试用的正文' };
