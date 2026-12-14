@@ -75,7 +75,7 @@ test('手机批量链接部分失败仍投递后续行，正文无需配置；�
   assert.equal(timers.has(4000), false);
   const record = page.id('mInboxRecords').children[0];
   assert.equal(record.children[0].children[0].textContent, '<新播客>');
-  await record.children[1].fire('click');
+  await record.children[1].children.find(button => button.textContent === '收听').fire('click');
   assert.equal(page.id('mAudio').playCalls, 1);
   assert.match(page.id('mAudio').src, /new-episode/);
 });
@@ -101,7 +101,7 @@ async function desktop({ local = false, server = false, auto = true, submit, ite
       submit?.();
       return { id: 'task', status: 'queued', queuePosition: 1, input: {}, progress: {} };
     }
-    if (url.endsWith('/bind') || options.method === 'DELETE') {
+    if (url.endsWith('/bind') || url.endsWith('/dismiss')) {
       const index = pending.findIndex(item => item.id === url.split('/')[3]);
       if (index !== -1) pending.splice(index, 1);
     }
@@ -123,7 +123,7 @@ test('缺 Key 时只读收件箱，可手动忽略并保存自动接单开关', 
   await page.id('inboxAuto').fire('change');
   assert.equal(storage.get('inkcast_inbox_auto'), '0');
   await page.id('inboxList').children[0].children[1].children[1].fire('click');
-  assert.ok(calls.some(c => c.method === 'DELETE' && c.url === '/api/inbox/article'));
+  assert.ok(calls.some(c => c.method === 'POST' && c.url === '/api/inbox/article/dismiss'));
 });
 
 test('后台标签页暂停检查，恢复可见后可按投递先后全部入队', async () => {
@@ -188,4 +188,85 @@ test('满额后暂停自动接力，队列出现空位才重新接单', async ()
   await timers.tick(1000);
   await timers.tick(5000);
   assert.equal(calls.filter(c => c.url.endsWith('/bind')).length, 1);
+});
+
+test('手机按状态提供重试、删除和改贴正文，成品收听与未提交草稿保留', async () => {
+  const items = [
+    { id: 'failed', taskStatus: 'failed', errorMessage: '抓取失败，需要验证' },
+    { id: 'cancelled', taskStatus: 'cancelled' },
+    { id: 'completed', taskStatus: 'completed', podcastId: 'published' },
+    { id: 'pending', status: 'pending' }, { id: 'claimed', status: 'claimed' },
+    { id: 'queued', taskStatus: 'queued' }, { id: 'running', taskStatus: 'running' },
+    { id: 'dismissed', status: 'dismissed' }, { id: 'missing', taskStatus: null },
+  ].map(item => ({ status: 'queued', mode: 'url', podcastStyle: 'auto', ...item }));
+  const writes = [];
+  const gate = Promise.withResolvers();
+  const page = browserFixture('mobile', { storage: new Map([['ai_podcast_apikey', 'local-fixture-only']]),
+    async fetchData(url, opts) {
+      if (url === '/api/inbox') return { items: items.map(item => ({ ...item })) };
+      if (url.startsWith('/api/inbox/')) {
+        writes.push([url, opts]);
+        const id = url.split('/')[3];
+        const index = items.findIndex(item => item.id === id);
+        if (url.endsWith('/retry')) {
+          await gate.promise;
+          items[index] = { ...items[index], status: 'pending', taskStatus: null, errorMessage: null };
+          return items[index];
+        }
+        items.splice(index, 1);
+        return { id, deleted: true };
+      }
+      return { items: [] };
+    },
+  });
+  await page.start();
+  await page.id('mTabInbox').fire('click');
+  await flush();
+  const records = page.id('mInboxRecords');
+  const buttons = index => records.children[index].children[1]?.children || [];
+  assert.deepEqual(items.map((_, i) => buttons(i).map(button => button.textContent)), [
+    ['重试', '改贴正文', '删除'], ['重试', '删除'], ['收听', '删除'], ['删除'], [], [], [], ['删除'], ['删除'],
+  ]);
+  const content = page.id('mInboxContent');
+  content.value = '我还在编辑这段正文';
+  let focused = false;
+  content.focus = () => { focused = true; };
+  await buttons(0)[1].fire('click');
+  assert.equal(page.id('mModeText').getAttribute('aria-pressed'), 'true');
+  assert.equal(content.value, '我还在编辑这段正文');
+  assert.ok(focused);
+  assert.equal(writes.length, 0);
+  const first = buttons(0)[0];
+  const inflight = first.fire('click');
+  await first.fire('click');
+  assert.ok(buttons(0).every(button => button.disabled));
+  gate.resolve();
+  await inflight;
+  assert.deepEqual(buttons(0).map(button => button.textContent), ['删除']);
+  await buttons(1).at(-1).fire('click');
+  assert.deepEqual(writes.map(([url, opts]) => [url, opts.method]), [
+    ['/api/inbox/failed/retry', 'POST'], ['/api/inbox/cancelled', 'DELETE'],
+  ]);
+  assert.ok(writes.every(([, opts]) => opts.credentials === 'same-origin' && !opts.body && !opts.headers));
+  assert.deepEqual(items.map(item => item.id), ['failed', 'completed', 'pending', 'claimed', 'queued', 'running', 'dismissed', 'missing']);
+});
+
+test('桌面清理后手机的终态记录随轮询消失，内容相同时保留按钮焦点', async () => {
+  const items = [{ id: 'terminal', mode: 'text', title: '一次失败的投递', status: 'queued', taskStatus: 'failed' }];
+  const page = browserFixture('mobile', { fetchData(url) {
+    return { items: url === '/api/inbox' ? items.map(item => ({ ...item })) : [] };
+  } });
+  const timers = pageTimers(page);
+  await page.start();
+  await page.id('mTabInbox').fire('click');
+  await flush();
+  const records = page.id('mInboxRecords');
+  const button = records.children[0].children[1].children[0];
+  await timers.tick(12000);
+  assert.equal(records.children[0].children[1].children[0], button);
+  items.pop();
+  await timers.tick(12000);
+  assert.equal(records.children.length, 0);
+  assert.equal(page.id('mInboxEmpty').textContent, '暂无投递记录');
+  assert.equal(timers.has(12000), false);
 });

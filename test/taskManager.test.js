@@ -2165,3 +2165,43 @@ test('打包应用 process.cwd() 为文件系统根目录时不误拦带 URL 和
     statusCode: 400, message: '输入内容包含敏感凭据，已拦截并中止保存',
   });
 });
+
+test('删除微调任务只清断点与自己的暂存，新旧成品音频和字幕可重新打开', async t => {
+  let fail = false;
+  const provider = { ...getTtsProvider('edge'), synthesizeToFile({ outputPath }) {
+    if (fail) throw Object.assign(new Error('模拟微调失败'), { retryable: false });
+    const audio = makeMp3(3);
+    fs.writeFileSync(outputPath, audio);
+    return { bytes: audio.length, duration: 0.1 };
+  } };
+  const { manager, config } = setup(t, { ttsProvider: provider });
+  const { id } = manager.createTask(payload);
+  await waitFor(() => manager.getTask(id), task => task.status === 'completed');
+  const dir = path.join(config.podcastsDir, id);
+  const snapshot = () => Object.fromEntries(fs.readdirSync(dir).map(name => [name, fs.readFileSync(path.join(dir, name))]));
+  const original = snapshot();
+  const changes = { baseVersion: null, dialogue: [{ speaker: '阿泽', text: '修改过的字幕' }] };
+  fail = true;
+  const failed = manager.resynthesizePodcast(id, changes);
+  await waitFor(() => manager.getTask(failed.id), task => task.status === 'failed');
+  const staging = path.join(config.podcastsDir, '.resynth-' + failed.id);
+  assert.ok(fs.existsSync(staging));
+  manager.deleteTask(failed.id);
+  assert.equal(fs.existsSync(staging), false);
+  assert.deepEqual(snapshot(), original);
+  fail = false;
+  const edit = manager.resynthesizePodcast(id, changes);
+  await waitFor(() => manager.getTask(edit.id), task => task.status === 'completed');
+  const published = snapshot();
+  manager.deleteTask(edit.id);
+  // A crash after metadata publication can leave the original checkpoint marked failed.
+  const file = path.join(config.tasksDir, id + '.json');
+  const record = JSON.parse(fs.readFileSync(file));
+  fs.writeFileSync(file, JSON.stringify({ ...record, status: 'failed', podcastId: null }));
+  manager.deleteTask(id);
+  assert.deepEqual(snapshot(), published);
+  const next = createTaskManager(config);
+  assert.deepEqual(next.listTasks().items, []);
+  assert.deepEqual(next.getPodcast(id).sentences.map(line => line.text), ['修改过的字幕']);
+  assert.ok(fs.readFileSync(path.join(dir, 'full_podcast.mp3')).length > 0);
+});

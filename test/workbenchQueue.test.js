@@ -27,6 +27,7 @@ test('队列仅保留进行中及一天内的失败和取消项，提交文案�
 });
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
+const rowAction = (row, label) => row.children[1].children.find(button => button.textContent === label);
 const stamp = new Date().toISOString();
 const queued = (id, position) => ({ id, status: position ? 'queued' : 'running', queuePosition: position,
   updatedAt: stamp, stage: 'script', input: { title: id }, podcastStyle: 'deep_dive', progress: {} });
@@ -128,10 +129,10 @@ test('刷新恢复队列，取消和续跑针对选中行；完成刷新历史�
   });
   const list = page.id('queueList');
   assert.equal(list.children.length, 2);
-  await list.children[1].children[1].fire('click');
+  await rowAction(list.children[1], '取消').fire('click');
+  assert.equal(rowAction(list.children[0], '删除'), undefined);
   await flush();
-  assert.equal(list.children[1].children[1].textContent, '重新排队');
-  await list.children[1].children[1].fire('click');
+  await rowAction(list.children[1], '重新排队').fire('click');
   await flush();
   assert.deepEqual(mutations.map(m => m[0]), ['/api/tasks/second/cancel', '/api/tasks/second/resume']);
   assert.ok(mutations[1][1].tts);
@@ -189,7 +190,7 @@ test('带参数文章一键续跑，工作台上另一篇文章的草稿保留',
   const draft = page.id('inputUrl');
   draft.value = 'https://next.example';
   const row = page.id('queueList').children[0];
-  await row.children[1].fire('click');
+  await rowAction(row, '重新排队').fire('click');
   assert.equal(Object.hasOwn(body, 'url'), false);
   assert.ok(body.tts);
   assert.equal(draft.value, 'https://next.example');
@@ -271,8 +272,7 @@ test('排队恢复使用本机凭据，任务列表只显示域名并遮盖错�
   const [title, , error] = row.children[0].children;
   assert.equal(title.textContent, 'source.example');
   assert.equal(error.textContent, '失败 ***');
-  assert.equal(row.children[1].textContent, '断点继续');
-  await row.children[1].fire('click');
+  await rowAction(row, '断点继续').fire('click');
   assert.equal(body.tts.apiKey, apiKey);
   assert.ok(!Object.hasOwn(body, 'apiKey'));
 });
@@ -304,4 +304,43 @@ test('批量指定风格独立于单篇选择，推荐失败给出手动提示�
   await page.id('btnStartGenerate').fire('click');
   assert.equal(submitted.at(-1).podcastStyle, 'dialogue');
   assert.equal(storage.get('inkcast_batch_style'), 'debate');
+});
+
+test('批量清理只针对面板中的失败和取消项，部分失败可单独再删', async () => {
+  const items = ['failed', 'cancelled', 'running', 'queued', 'completed'].map(status =>
+    ({ ...queued(status, 1), status }));
+  let refuse = true;
+  const page = await openWorkbench(items, undefined, { read(url, options) {
+    if (options.method !== 'DELETE') return;
+    const id = url.split('/').at(-1);
+    if (id === 'cancelled' && refuse) throw new Error('任务状态已变化');
+    items.splice(items.findIndex(t => t.id === id), 1);
+    return { id, deleted: true };
+  } });
+  const bulk = page.id('clearFailedTasks');
+  const player = page.id('mainAudioPlayer');
+  player.currentTime = 42;
+  player.paused = false;
+  assert.ok(!bulk.classList.contains('hidden'));
+  await bulk.fire('click');
+  assert.deepEqual(items.map(t => t.id), ['cancelled', 'running', 'queued', 'completed']);
+  assert.match(page.id('toastStack').children.at(-1).textContent, /1 条未删除/);
+  assert.ok(bulk.classList.contains('hidden'));
+  refuse = false;
+  await rowAction(page.id('queueList').children.at(-1), '删除').fire('click');
+  assert.deepEqual(page.calls.filter(c => c.method === 'DELETE').map(c => c.url),
+    ['/api/tasks/failed', '/api/tasks/cancelled', '/api/tasks/cancelled']);
+  assert.deepEqual(items.map(t => t.id), ['running', 'queued', 'completed']);
+  assert.equal(player.currentTime, 42);
+  assert.equal(player.paused, false);
+});
+
+test('手机删除失败记录后，空闲的桌面队列也会收起', async () => {
+  const items = [{ ...queued('mobile', null), status: 'failed' }];
+  const page = await openWorkbench(items);
+  const timer = [...page.timers.values()].find(t => t.ms === 12000);
+  assert.ok(timer);
+  items.pop();
+  await timer.fn();
+  assert.ok(page.id('queuePanel').classList.contains('hidden'));
 });

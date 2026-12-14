@@ -35,6 +35,9 @@
     inboxSubmitting: false,
     inboxTimer: null,
     inboxRevision: 0,
+    inboxItems: [],
+    inboxActions: new Set(),
+    inboxViewKey: null,
   };
 
   const dom = {
@@ -186,7 +189,12 @@
 
   function renderInboxRecords(items) {
     const { inboxTitle, inboxStatus } = window.InkCastPublicModel;
+    state.inboxItems = items;
     dom.inboxEmpty.textContent = items.length ? '' : '暂无投递记录';
+    const key = JSON.stringify(items.map(item => [item.id, item.mode, item.status, item.taskStatus, item.stage,
+      inboxTitle(item), inboxStatus(item), item.podcastStyle, item.podcastId, item.errorMessage, state.inboxActions.has(item.id)]));
+    if (key === state.inboxViewKey) return;
+    state.inboxViewKey = key;
     dom.records.replaceChildren(...items.map(item => {
       const row = document.createElement('li');
       const body = document.createElement('div');
@@ -198,20 +206,59 @@
       status.textContent = [inboxStatus(item), STYLE_LABELS[item.podcastStyle], item.errorMessage].filter(Boolean).join(' · ');
       body.append(title, status);
       row.appendChild(body);
+      const actions = document.createElement('div');
+      actions.className = 'm-record-actions';
+      function addAction(label, onClick) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = label;
+        button.disabled = state.inboxActions.has(item.id);
+        button.addEventListener('click', onClick);
+        actions.appendChild(button);
+      }
       if (item.taskStatus === 'completed' && item.podcastId) {
-        const play = document.createElement('button');
-        play.type = 'button';
-        play.className = 'm-record-play';
-        play.textContent = '收听';
-        play.addEventListener('click', () => {
+        addAction('收听', () => {
           switchView('player');
           void selectEpisode(item.podcastId, { fallback: { id: item.podcastId, podcastTitle: inboxTitle(item) } });
           void loadLibrary().catch(() => {});
         });
-        row.appendChild(play);
       }
+      const retryable = item.taskStatus === 'failed' || item.taskStatus === 'cancelled';
+      if (retryable) addAction('重试', () => changeInboxRecord(item.id, 'retry'));
+      if (item.mode === 'url' && item.taskStatus === 'failed' &&
+          (item.stage === 'extract' || /反爬|验证|抓取|未能提取到文章正文/.test(item.errorMessage))) {
+        addAction('改贴正文', () => {
+          setInboxMode('text');
+          dom.content.focus();
+        });
+      }
+      if (item.status !== 'claimed' && item.taskStatus !== 'queued' && item.taskStatus !== 'running') {
+        addAction('删除', () => changeInboxRecord(item.id, 'delete'));
+      }
+      if (actions.children.length) row.appendChild(actions);
       return row;
     }));
+  }
+
+  async function changeInboxRecord(id, action) {
+    if (state.inboxActions.has(id)) return;
+    state.inboxActions.add(id);
+    stopInboxPolling();
+    renderInboxRecords(state.inboxItems);
+    const retry = action === 'retry';
+    const path = '/api/inbox/' + encodeURIComponent(id);
+    try {
+      const result = await companionFetch(retry ? path + '/retry' : path, { method: retry ? 'POST' : 'DELETE' });
+      state.inboxItems = retry ? state.inboxItems.map(item => item.id === id ? result : item)
+        : state.inboxItems.filter(item => item.id !== id);
+      showToast(retry ? '已重新投递，等待电脑接单' : '已删除投递记录');
+    } catch (err) {
+      if (err.status !== 401) showToast(err.message);
+    } finally {
+      state.inboxActions.delete(id);
+      renderInboxRecords(state.inboxItems);
+      await refreshInbox();
+    }
   }
 
   function stopInboxPolling() {
@@ -223,18 +270,20 @@
     stopInboxPolling();
     if (document.hidden || state.view !== 'inbox' || state.disconnected) return;
     const revision = state.inboxRevision;
-    let retry = false;
+    let delay = 0;
     try {
       const { items } = await companionFetch('/api/inbox');
       if (revision !== state.inboxRevision) return;
       renderInboxRecords(items);
-      retry = items.some(item => ['pending', 'claimed'].includes(item.status) || ['queued', 'running'].includes(item.taskStatus));
+      const live = items.some(item => ['pending', 'claimed'].includes(item.status) || ['queued', 'running'].includes(item.taskStatus));
+      if (live) delay = 4000;
+      else if (items.length) delay = 12000;
     } catch (err) {
       if (revision !== state.inboxRevision || err.status === 401) return;
       dom.inboxEmpty.textContent = '暂时无法读取投递记录，正在重试…';
-      retry = true;
+      delay = 4000;
     }
-    if (retry) state.inboxTimer = window.setTimeout(refreshInbox, 4000);
+    if (delay) state.inboxTimer = window.setTimeout(refreshInbox, delay);
   }
 
   function syncInboxVisibility() {

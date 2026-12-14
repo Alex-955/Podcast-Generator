@@ -13,7 +13,7 @@
     const live = items.filter(t => t.status === 'running' || t.status === 'queued');
     const recent = items.filter(t => (t.status === 'failed' || t.status === 'cancelled') &&
       Date.parse(t.updatedAt || t.createdAt) >= now - 86400000);
-    return { running: live.find(t => t.status === 'running'), busy: live.length > 0, rows: [...live, ...recent] };
+    return { running: live.find(t => t.status === 'running'), busy: live.length > 0, recent, rows: [...live, ...recent] };
   }
 
   if (typeof module === 'object' && module.exports && typeof document === 'undefined') {
@@ -532,6 +532,7 @@
     btnBatchGenerate: document.getElementById('btnBatchGenerate'),
     queuePanel: document.getElementById('queuePanel'),
     queueList: document.getElementById('queueList'),
+    clearFailedTasks: document.getElementById('clearFailedTasks'),
     inboxPanel: document.getElementById('inboxPanel'),
     inboxCount: document.getElementById('inboxCount'),
     inboxAuto: document.getElementById('inboxAuto'),
@@ -1793,7 +1794,7 @@
       style.textContent = PODCAST_STYLE_LABELS[item.podcastStyle] || '深度主讲';
       body.append(title, style);
       const actions = document.createElement('div');
-      actions.className = 'inbox-actions';
+      actions.className = 'queue-row-actions';
       const add = createActionBtn('加入队列', 'btn btn-ghost btn-sm', () => handleInboxItems([item]));
       const ignore = createActionBtn('忽略', 'btn btn-ghost btn-sm', () => handleInboxItems([item], { dismiss: true }));
       add.disabled = ignore.disabled = inbox.busy;
@@ -1840,7 +1841,7 @@
       for (const item of items) {
         if (!inboxVisible() || (automatic && !inbox.auto)) break;
         try {
-          if (dismiss) await apiJson('/api/inbox/' + encodeURIComponent(item.id), { method: 'DELETE' });
+          if (dismiss) await inboxPost('/api/inbox/' + encodeURIComponent(item.id) + '/dismiss', {});
           else if (!await relayInboxItem(item, automatic)) break;
         } catch (err) {
           if (!['INBOX_CONFLICT', 'INBOX_NOT_FOUND'].includes(err.code)) throw err;
@@ -1901,7 +1902,7 @@
   }
 
   function renderQueue() {
-    const { running, rows } = classifyQueue(state.tasks, Date.now());
+    const { running, recent, rows } = classifyQueue(state.tasks, Date.now());
     state.activeTask = running;
     dom.progressSection.classList.toggle('hidden', !running);
     dom.studioRail.classList.toggle('has-task', Boolean(running));
@@ -1912,6 +1913,8 @@
     if (state.queueViewKey === key) return;
     state.queueViewKey = key;
     dom.queuePanel.classList.toggle('hidden', !rows.length);
+    dom.clearFailedTasks.classList.toggle('hidden', recent.length < 2);
+    dom.clearFailedTasks.disabled = recent.some(task => state.queueActions.has(task.id));
     dom.queueList.replaceChildren(...rows.map(task => {
       const row = document.createElement('li');
       row.className = 'queue-row';
@@ -1936,7 +1939,15 @@
       const button = createActionBtn(pending ? '取消' : task.hasScript ? '断点继续' : '重新排队', 'btn btn-ghost btn-sm',
         () => changeQueuedTask(task, pending));
       button.disabled = state.queueActions.has(task.id);
-      row.append(body, button);
+      const actions = document.createElement('div');
+      actions.className = 'queue-row-actions';
+      actions.appendChild(button);
+      if (!pending) {
+        const remove = createActionBtn('删除', 'btn btn-ghost btn-sm', () => deleteQueueRecords([task]));
+        remove.disabled = button.disabled;
+        actions.appendChild(remove);
+      }
+      row.append(body, actions);
       return row;
     }));
   }
@@ -2000,8 +2011,10 @@
       state.pollInFlight = false;
       if (!state.pageHidden) {
         if (revision !== state.queueRevision) void pollCurrentTask();
-        else if (retry || classifyQueue(state.tasks, Date.now()).busy) {
-          state.pollTimer = window.setTimeout(pollCurrentTask, retry ? 5000 : POLL_INTERVAL_MS);
+        else {
+          const { busy, recent } = classifyQueue(state.tasks, Date.now());
+          if (busy || retry) state.pollTimer = window.setTimeout(pollCurrentTask, retry ? 5000 : POLL_INTERVAL_MS);
+          else if (recent.length && !document.hidden) state.pollTimer = window.setTimeout(pollCurrentTask, 12000);
         }
       }
     }
@@ -2120,6 +2133,34 @@
       state.queueActions.delete(task.id);
       renderQueue();
     }
+  }
+
+  async function deleteQueueRecords(tasks) {
+    if (!tasks.length || tasks.some(task => state.queueActions.has(task.id))) return;
+    for (const task of tasks) state.queueActions.add(task.id);
+    renderQueue();
+    const removed = new Set();
+    let errorMessage = '';
+    for (const { id } of tasks) {
+      try {
+        await apiJson('/api/tasks/' + encodeURIComponent(id), { method: 'DELETE' });
+      } catch (err) {
+        if (err.status !== 404) {
+          errorMessage = safeTaskText(err.message) || '请刷新后重试';
+          continue;
+        }
+      }
+      removed.add(id);
+      state.ttsOverrides.delete(id);
+      state.speedOverrides.delete(id);
+    }
+    state.queueRevision++;
+    state.tasks = state.tasks.filter(task => !removed.has(task.id));
+    for (const task of tasks) state.queueActions.delete(task.id);
+    renderQueue();
+    showToast(errorMessage ? `已清理 ${removed.size} 条，${tasks.length - removed.size} 条未删除：${errorMessage}` :
+      `已清理 ${removed.size} 条任务记录`);
+    await pollCurrentTask();
   }
 
   function codePointLength(value) {
@@ -6049,9 +6090,13 @@
       }
     });
     dom.inboxAddAll.addEventListener('click', () => handleInboxItems(state.inbox.pending));
+    dom.clearFailedTasks.addEventListener('click', () => deleteQueueRecords(classifyQueue(state.tasks, Date.now()).recent));
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) window.clearTimeout(state.inbox.timer);
-      else void pollInbox();
+      else {
+        void pollInbox();
+        if (classifyQueue(state.tasks, Date.now()).recent.length) void pollCurrentTask();
+      }
     });
     window.addEventListener('pagehide', (e) => {
       window.clearTimeout(state.inbox.timer);

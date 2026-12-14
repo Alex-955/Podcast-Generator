@@ -69,18 +69,22 @@ function sourceFields(payload, secrets) {
 
 function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => null, now = Date.now }) {
   const file = path.join(dataDir, 'inbox.json');
+  const cleanupFile = path.join(dataDir, '.inbox-cleanup.json');
   const leases = new Map();
+  const expectedTaskId = item => item.attemptId ?? item.id;
+  const publicItem = ({ attemptId, ...item }) => item;
   const secretsFor = extra => [...llmSecrets({}, {}, { includeDefaultBase: false }), ...sensitive, ...extra]
     .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim());
   const stamp = () => new Date(now()).toISOString();
 
-  function retain(items) {
-    const fresh = items.filter(item => item.status !== 'dismissed' || now() - Date.parse(item.updatedAt) < DISMISSED_MS);
-    return fresh.filter((item, index) => index < LIMIT || item.status === 'pending' || item.status === 'claimed' ||
+  function retain(items, keepId) {
+    const kept = item => item.id === keepId || item.taskId === keepId;
+    const fresh = items.filter(item => kept(item) || item.status !== 'dismissed' || now() - Date.parse(item.updatedAt) < DISMISSED_MS);
+    return fresh.filter((item, index) => index < LIMIT || kept(item) || item.status === 'pending' || item.status === 'claimed' ||
       (item.status === 'queued' && ['queued', 'running'].includes(readTaskSummary(item.taskId)?.taskStatus)));
   }
 
-  function read(recovered) {
+  function read(recovered, keepId) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return [];
     const corrupt = () => error(503, 'INBOX_DATA_CORRUPTED', '投递记录文件损坏，已暂停读写');
@@ -90,12 +94,13 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
     try {
       const raw = JSON.parse(bytes);
       if (raw.version !== 1 || !Array.isArray(raw.items)) throw corrupt();
-      rows = raw.items.map(({ id, mode, url, title, content, podcastStyle, status, taskId, createdAt, updatedAt }) => {
+      rows = raw.items.map(({ id, mode, url, title, content, podcastStyle, status, taskId, attemptId, createdAt, updatedAt }) => {
         if (typeof id !== 'string' || !UUID.test(id) || !['pending', 'claimed', 'queued', 'dismissed'].includes(status) ||
             !['url', 'text'].includes(mode) || ![url, title, content].every(value => typeof value === 'string') ||
-            (taskId !== null && taskId !== id) || (status === 'queued' && !taskId) ||
+            (attemptId !== undefined && (typeof attemptId !== 'string' || !UUID.test(attemptId))) ||
+            (taskId !== null && taskId !== (attemptId ?? id)) || (status === 'queued' && !taskId) ||
             ![createdAt, updatedAt].every(date => typeof date === 'string' && Number.isFinite(Date.parse(date)))) throw corrupt();
-        return { id, mode, url, title, content, podcastStyle: normalizePodcastStyle(podcastStyle, { allowAuto: true }), status, taskId, createdAt, updatedAt };
+        return { id, mode, url, title, content, podcastStyle: normalizePodcastStyle(podcastStyle, { allowAuto: true }), status, taskId, ...(attemptId && { attemptId }), createdAt, updatedAt };
       });
     } catch { throw corrupt(); }
 
@@ -104,7 +109,8 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
     for (const item of rows) {
       if (item.status !== 'claimed') continue;
       // A checkpoint can exist if the process stopped between the two atomic writes.
-      if (readTaskSummary(item.id)) Object.assign(item, { status: 'queued', taskId: item.id });
+      const taskId = expectedTaskId(item);
+      if (readTaskSummary(taskId)) Object.assign(item, { status: 'queued', taskId });
       else if (!leases.has(item.id)) item.status = 'pending';
       if (item.status !== 'claimed') recovered?.add(item.id);
     }
@@ -120,7 +126,7 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
         if (item.status === 'pending' || item.status === 'claimed') item.status = 'dismissed';
       }
     }
-    return retain(rows);
+    return retain(rows, keepId);
   }
 
   function save(items) {
@@ -138,7 +144,7 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
   function setStatus(items, item, status, taskId = null) {
     Object.assign(item, { status, taskId, updatedAt: stamp() });
     save(items);
-    return item;
+    return publicItem(item);
   }
 
   function assertReceipt(id, token) {
@@ -152,19 +158,23 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
 
   function list() {
     const items = read().map(item => ({
-      ...item, ...EMPTY_SUMMARY, ...(item.taskId && item.status === 'queued' ? readTaskSummary(item.taskId) : null),
+      ...publicItem(item), ...EMPTY_SUMMARY, ...(item.taskId && item.status === 'queued' ? readTaskSummary(item.taskId) : null),
     }));
     return { items };
+  }
+
+  function assertPendingCapacity(items) {
+    // A live claim reserves its pending slot until it is bound or released.
+    if (items.filter(item => ['pending', 'claimed'].includes(item.status)).length >= LIMIT) {
+      throw error(409, 'INBOX_FULL', '收件箱已有 30 条待处理投递，请先在电脑上处理');
+    }
   }
 
   function add(payload, extra = []) {
     const items = read();
     const tokens = [...leases.values()].map(lease => lease.token);
     const fields = sourceFields(payload, secretsFor([...llmSecrets(payload || {}, {}), ...extra, ...tokens]));
-    // A live claim reserves its pending slot until it is bound or released.
-    if (items.filter(item => ['pending', 'claimed'].includes(item.status)).length >= LIMIT) {
-      throw error(409, 'INBOX_FULL', '收件箱已有 30 条待处理投递，请先在电脑上处理');
-    }
+    assertPendingCapacity(items);
     const time = stamp();
     const item = { id: randomUUID(), ...fields, status: 'pending', taskId: null, createdAt: time, updatedAt: time };
     save([item, ...items]);
@@ -177,7 +187,7 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
     const token = randomBytes(32).toString('hex');
     setStatus(items, item, 'claimed');
     leases.set(id, { token, expires: now() + CLAIM_MS });
-    return { ...item, claimToken: token };
+    return { ...publicItem(item), claimToken: token };
   }
 
   function enqueue(id, token, manager, settings) {
@@ -189,7 +199,7 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
     }
     assertOwner(item, token);
     const { mode, url, title, content, podcastStyle } = item;
-    const task = manager.createTask({ ...settings, mode, url, title, content, podcastStyle, sourceType: mode }, { inboxTaskId: id });
+    const task = manager.createTask({ ...settings, mode, url, title, content, podcastStyle, sourceType: mode }, { inboxTaskId: expectedTaskId(item) });
     setStatus(items, item, 'queued', task.id);
     return task;
   }
@@ -197,10 +207,9 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
   function bind(id, taskId, token) {
     const { items, item, recovered } = locate(id);
     assertReceipt(id, token);
-    if (taskId !== id) throw conflict();
     if (item.status !== 'queued' || item.taskId !== taskId) throw conflict();
     if (recovered) save(items);
-    return item;
+    return publicItem(item);
   }
 
   function release(id, token) {
@@ -208,26 +217,95 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
     assertReceipt(id, token);
     if (item.status === 'queued') {
       if (recovered) save(items);
-      return item;
+      return publicItem(item);
     }
     if (item.status === 'pending') {
       if (recovered) save(items);
-      return item;
+      return publicItem(item);
     }
     assertOwner(item, token);
     setStatus(items, item, 'pending');
     leases.delete(id);
-    return item;
+    return publicItem(item);
   }
 
   function dismiss(id) {
     const { items, item } = locate(id);
     if (item.status === 'claimed') throw conflict();
-    if (item.status === 'dismissed') return item;
+    if (item.status === 'dismissed') return publicItem(item);
     return setStatus(items, item, 'dismissed', item.taskId);
   }
 
-  return { list, add, claim, enqueue, bind, release, dismiss };
+  // Keep only IDs and the intended transition in the journal. A crash between
+  // removing a task checkpoint and replacing inbox.json can replay either step.
+  function finishCleanup(op, items, manager) {
+    const item = items.find(row => row.id === op.id);
+    if (op.nextAttemptId && !item) throw error(503, 'INBOX_DATA_CORRUPTED', '待重试的投递记录缺失');
+    manager.deleteTask(op.taskId, { allowMissing: true });
+    if (op.nextAttemptId) {
+      item.attemptId = op.nextAttemptId;
+      setStatus(items, item, 'pending');
+    } else {
+      save(items.filter(row => row.id !== op.id));
+    }
+    leases.delete(op.id);
+    fs.unlinkSync(cleanupFile);
+    return op.nextAttemptId ? { ...publicItem(item), ...EMPTY_SUMMARY } : { id: op.id, deleted: true };
+  }
+
+  function cleanup(items, item, manager, nextAttemptId) {
+    const op = { id: item.id, taskId: item.taskId, nextAttemptId };
+    atomicWrite(cleanupFile, JSON.stringify(op), 0o600);
+    return finishCleanup(op, items, manager);
+  }
+
+  function hasCleanup() {
+    return Boolean(fs.lstatSync(cleanupFile, { throwIfNoEntry: false }));
+  }
+
+  function recoverCleanup(manager) {
+    let op;
+    try {
+      if (!fs.lstatSync(cleanupFile).isFile()) throw new Error();
+      op = JSON.parse(fs.readFileSync(cleanupFile, 'utf8'));
+      if (!UUID.test(op.id) || !UUID.test(op.taskId) ||
+          (op.nextAttemptId !== undefined && !UUID.test(op.nextAttemptId))) throw new Error();
+    } catch {
+      throw error(503, 'INBOX_DATA_CORRUPTED', '投递清理记录损坏，已暂停读写');
+    }
+    finishCleanup(op, read(undefined, op.id), manager);
+  }
+
+  function retry(id, manager) {
+    const { items, item } = locate(id);
+    if (item.status !== 'queued' || !item.taskId ||
+        !['failed', 'cancelled'].includes(manager.getRemovableTaskStatus(item.taskId))) throw conflict();
+    assertPendingCapacity(items);
+    // The stable inbox ID belongs to the article. Each retry reserves a fresh
+    // task and audio directory, even if a failed checkpoint had published audio.
+    return cleanup(items, item, manager, randomUUID());
+  }
+
+  function remove(id, manager) {
+    const { items, item } = locate(id);
+    if (item.status === 'claimed') throw conflict();
+    const status = manager.getRemovableTaskStatus(expectedTaskId(item));
+    if (item.taskId && (status === 'failed' || status === 'cancelled')) return cleanup(items, item, manager);
+    save(items.filter(row => row.id !== id));
+    leases.delete(id);
+    return { id, deleted: true };
+  }
+
+  function removeTask(id, manager) {
+    const items = read(undefined, id);
+    const item = items.find(row => row.taskId === id);
+    if (!item) return manager.deleteTask(id);
+    manager.getRemovableTaskStatus(id);
+    cleanup(items, item, manager);
+    return { id, deleted: true };
+  }
+
+  return { list, add, claim, enqueue, bind, release, dismiss, retry, remove, removeTask, hasCleanup, recoverCleanup };
 }
 
 module.exports = { createInboxStore };

@@ -529,6 +529,47 @@ function createTaskManager({
     return catalog.podcastDTO(id, meta);
   }
 
+  function realDirectory(dir) {
+    return fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && realPathIfExists(dir);
+  }
+
+  function canRemoveDirectory(realDir) {
+    return realDir && ![tasksDir, cacheDir].some(storage => {
+      const location = realPathIfExists(storage);
+      return location && (location === realDir || location.startsWith(realDir + path.sep) || realDir.startsWith(location + path.sep));
+    });
+  }
+
+  function taskForRemoval(id, allowMissing) {
+    checkId(id);
+    const busy = () => httpError(409, '任务仍在队列中或正在收尾，请稍后再试', 'TASK_ALREADY_RUNNING');
+    if (scheduledTasks().some(task => task.id === id)) throw busy();
+    if (allowMissing && !fs.lstatSync(path.join(tasksDir, id + '.json'), { throwIfNoEntry: false })) return;
+    const task = storedTask(tasksDir, id);
+    if (isPending(task)) throw busy();
+    return task;
+  }
+
+  function deleteTask(id, { allowMissing = false } = {}) {
+    const task = taskForRemoval(id, allowMissing);
+    if (task) {
+      // An ordinary task publishes into its own work directory. Its checkpoint
+      // can still say failed if saving the final task status was interrupted.
+      if (task.targetPodcastId && fs.existsSync(path.join(podcastsDir, task.targetPodcastId, '.tmp-publish-' + id))) {
+        reconcilePodcast(task.targetPodcastId);
+      }
+      const dir = workingDirectory(task);
+      if ((task.targetPodcastId || task.status !== 'completed') && canRemoveDirectory(realDirectory(dir)) &&
+          !fs.lstatSync(path.join(dir, 'meta.json'), { throwIfNoEntry: false }) &&
+          !hasPreparedTransaction(dir)) {
+        fs.rmSync(dir, { recursive: true });
+      }
+      fs.unlinkSync(path.join(tasksDir, id + '.json'));
+    }
+    checkpointTimes.delete(id);
+    return { id, deleted: true };
+  }
+
   function deletePodcast(id) {
     checkId(id);
     const dir = path.join(podcastsDir, id);
@@ -544,11 +585,8 @@ function createTaskManager({
       }
     }
     collectionStore?.assertWritable?.();
-    const realDir = fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() && realPathIfExists(dir);
-    const directory = realDir && ![tasksDir, cacheDir].some(storage => {
-      const location = realPathIfExists(storage);
-      return location && (location === realDir || location.startsWith(realDir + path.sep) || realDir.startsWith(location + path.sep));
-    });
+    const realDir = realDirectory(dir);
+    const directory = canRemoveDirectory(realDir);
     const hasBaseFiles = directory && Boolean(readValidPodcastFiles(dir));
     const hasPendingPrepared = directory && hasPreparedTransaction(dir);
     const hasValidPodcast = directory && (hasBaseFiles || hasPendingPrepared) &&
@@ -1018,7 +1056,8 @@ function createTaskManager({
     },
     listPodcastsReadOnly: () => listPodcasts({ reconcile: false }),
     getPodcastReadOnly: id => getPodcast(id, { reconcile: false }),
-    reconcilePodcast, deletePodcast, shutdown,
+    getRemovableTaskStatus: id => taskForRemoval(id, true)?.status,
+    reconcilePodcast, deletePodcast, deleteTask, shutdown,
   };
 }
 

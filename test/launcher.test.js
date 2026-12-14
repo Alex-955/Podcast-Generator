@@ -500,7 +500,8 @@ function nativeLauncherFixture(t) {
       ? ['/d', '/s', '/c', `"${[filename, ...args].map(arg => `"${arg}"`).join(' ')}"`]
       : [filename, ...args];
     const result = spawnSync(program, invocation, {
-      cwd: bin, shell: false, encoding: 'utf8', timeout: 5000, windowsVerbatimArguments: windows,
+      // On Windows the batch file starts multiple Node processes, even for --status.
+      cwd: bin, shell: false, encoding: 'utf8', timeout: windows ? 20000 : 5000, windowsVerbatimArguments: windows,
       input: windows ? input.replace(/\n/g, '\r\n') : input,
       env: {
         ...process.env, CI: 'true',
