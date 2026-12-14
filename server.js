@@ -83,6 +83,8 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     manager ??= createTaskManager({
       ...options, collectionStore, adminToken, extractor, podcastsDir, tasksDir: path.join(dataDir, 'tasks'), cacheDir: path.join(dataDir, 'tts-cache'),
     });
+    if (inbox.hasCleanup()) inbox.recoverCleanup(manager);
+    return manager;
   }
   const inboxSecrets = [filterSensitivePath(dataDir), filterSensitivePath(podcastsDir), desktopSessionToken, adminToken];
   const inbox = createInboxStore({
@@ -93,10 +95,15 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
         readInboxTaskSummary(path.join(dataDir, 'tasks'), id, sensitive);
     },
   });
-  const inboxAccess = action => withDataDirLock(dataDir, ownerToken, action);
+  const inboxAccess = action => withDataDirLock(dataDir, ownerToken, () => {
+    if (inbox.hasCleanup()) initializeManager();
+    return action();
+  });
   const inboxApi = {
     add: (payload, sensitive) => inboxAccess(() => inbox.add(payload, sensitive)),
     list: () => inboxAccess(() => inbox.list()),
+    retry: id => inboxAccess(() => inbox.retry(id, initializeManager())),
+    remove: id => inboxAccess(() => inbox.remove(id, initializeManager())),
   };
   const companionCatalog = createPodcastCatalog({
     podcastsDir, collectionStore, adminToken, extraSecrets: [desktopSessionToken, dataDir].filter(Boolean).map(String),
@@ -236,7 +243,9 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
   app.post('/api/inbox/:id/claim', inboxControl, inboxResponse(req => inbox.claim(req.params.id)));
   app.post('/api/inbox/:id/bind', inboxControl, inboxResponse(req => inbox.bind(req.params.id, req.body?.taskId, req.body?.claimToken)));
   app.post('/api/inbox/:id/release', inboxControl, inboxResponse(req => inbox.release(req.params.id, req.body?.claimToken)));
-  app.delete('/api/inbox/:id', inboxControl, inboxResponse(req => inbox.dismiss(req.params.id)));
+  app.post('/api/inbox/:id/dismiss', inboxControl, inboxResponse(req => inbox.dismiss(req.params.id)));
+  app.post('/api/inbox/:id/retry', inboxControl, inboxResponse(req => inbox.retry(req.params.id, initializeManager())));
+  app.delete('/api/inbox/:id', inboxControl, inboxResponse(req => inbox.remove(req.params.id, initializeManager())));
   app.post('/api/tasks', (req, res, next) => {
     if (!Object.hasOwn(req.body || {}, 'inboxId')) return next('route');
     return inboxControl(req, res, next);
@@ -245,6 +254,7 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     const { inboxId, claimToken, ...settings } = req.body;
     return inbox.enqueue(inboxId, claimToken, manager, settings);
   }, 202));
+  app.delete('/api/tasks/:id', authorizePodcastWrite, inboxResponse(req => inbox.removeTask(req.params.id, initializeManager())));
   app.use('/api', withManagerAccess);
 
   const companionControl = action => async (req, res) => {

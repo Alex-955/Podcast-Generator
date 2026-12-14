@@ -201,14 +201,14 @@ body > main p {
 }
 .m-submit-card .m-section-head { margin: 0; }
 .m-input-modes { display: flex; gap: 4px; }
-.m-input-modes button, .m-send-btn, .m-record-play {
+.m-input-modes button, .m-send-btn, .m-record-actions button {
   min-height: 40px;
   border: 0;
   border-radius: var(--radius-sm);
   padding: 6px 12px;
 }
 .m-input-modes button { color: var(--ink-muted); background: transparent; }
-.m-input-modes button[aria-pressed="true"], .m-record-play { color: var(--accent); background: var(--accent-soft); }
+.m-input-modes button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .m-submit-card label { display: block; font-size: 13px; color: var(--ink-secondary); }
 .m-submit-card input, .m-submit-card textarea, .m-submit-card select {
   display: block; width: 100%; margin-top: 4px; padding: 8px;
@@ -222,10 +222,14 @@ body > main p {
 .m-send-btn:disabled { opacity: .55; }
 .m-inbox-note, .m-record-status { margin: 0; color: var(--ink-muted); font-size: 13px; overflow-wrap: anywhere; }
 .m-inbox-records { list-style: none; padding: 0; margin: 0; }
-.m-inbox-records li { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--hairline); padding: 10px 0; }
+.m-inbox-records li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; border-bottom: 1px solid var(--hairline); padding: 10px 0; }
+.m-inbox-records li > :first-child { flex: 1 1 11rem; }
 .m-inbox-records li > div { min-width: 0; }
 .m-record-title { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-.m-record-play { flex-shrink: 0; }
+.m-record-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.m-record-actions button { background: transparent; color: var(--ink-secondary); }
+.m-record-actions button:first-child:not(:only-child) { background: var(--accent-soft); color: var(--accent); }
+.m-record-actions button:disabled { opacity: .55; }
 @media (max-width: 380px) {
   .m-header .m-brand-badge { display: none; }
   .m-header .m-view-tab { padding-inline: 9px; }

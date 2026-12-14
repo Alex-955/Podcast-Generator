@@ -184,21 +184,35 @@ test('已配对手机可投递、查询，有效会话轮换即撤销，管理�
   assert.equal(list.headers.get('cache-control'), 'no-store');
   assert.deepEqual((await request(port, '/api/inbox')).data, list.data);
   for (const [method, route] of [['POST', path + '/claim'], ['POST', path + '/bind'], ['POST', path + '/release'],
-    ['DELETE', path], ['POST', '/api/tasks'], ['DELETE', '/api/podcasts/ep']]) {
+    ['POST', path + '/dismiss'], ['POST', '/api/tasks'], ['DELETE', '/api/tasks/' + id], ['DELETE', '/api/podcasts/ep']]) {
     assert.equal((await request(phone, route, method, {}, { ...auth, ...admin })).status, 405);
   }
   for (const [method, route] of [['POST', path + '/claim'], ['POST', path + '/bind'], ['POST', path + '/release'],
-    ['DELETE', path], ['POST', '/api/tasks'], ['DELETE', '/api/podcasts/ep']]) {
+    ['DELETE', path], ['POST', path + '/retry'], ['POST', path + '/dismiss'], ['POST', '/api/tasks'],
+    ['DELETE', '/api/tasks/' + id], ['DELETE', '/api/podcasts/ep']]) {
     assert.equal((await request(port, route, method, { inboxId: id }, { ...auth, ...remote })).status, 403);
   }
+  for (const [method, url] of [['POST', path + '/retry'], ['DELETE', path]]) {
+    assert.equal((await request(phone, url, method)).status, 401);
+    assert.equal((await request(phone, url, method, undefined, { ...auth, origin: 'https://outside.invalid' })).status, 403);
+    assert.equal((await request(phone, url, method, undefined, { ...auth, 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal((await request(port, url, method, undefined, { origin: 'https://outside.invalid' })).status, 403);
+  }
+  assert.equal((await request(phone, path + '/retry', 'POST', {}, auth)).status, 409);
   const claims = await Promise.all([1, 2].map(() => request(port, path + '/claim', 'POST', {}, admin)));
   assert.deepEqual(claims.map(r => r.status).sort(), [200, 409]);
   const { claimToken } = claims.find(r => r.status === 200).data;
   assert.equal((await request(port, path + '/release', 'POST', { claimToken }, admin)).data.status, 'pending');
-  assert.equal((await request(port, path, 'DELETE', undefined, admin)).data.status, 'dismissed');
+  assert.equal((await request(port, path + '/dismiss', 'POST', {}, admin)).data.status, 'dismissed');
+  const pending = (await request(port, '/api/inbox', 'POST', article)).data;
+  assert.deepEqual((await request(phone, '/api/inbox/' + pending.id, 'DELETE', undefined, auth)).data,
+    { id: pending.id, deleted: true });
+  assert.deepEqual((await request(port, '/api/inbox')).data.items.map(item => item.id), [id]);
   await request(port, '/api/lan-companion/rotate', 'POST', {});
   assert.equal((await request(phone, '/api/inbox', 'GET', undefined, auth)).status, 401);
   assert.equal((await request(phone, '/api/inbox', 'POST', article, auth)).status, 401);
+  assert.equal((await request(phone, path, 'DELETE', undefined, auth)).status, 401);
+  assert.equal((await request(phone, path + '/retry', 'POST', {}, auth)).status, 401);
 });
 
 test('接力遵循原条目，重复创建与绑定只生成一个任务，轮询显示真实排队、完成和失败状态', async t => {
@@ -266,6 +280,9 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
   assert.equal(waiting.find(row => row.id === second.inboxId).queuePosition, 1);
   assert.equal(waiting.find(row => row.id === second.inboxId).taskStatus, 'queued');
   assert.equal(waiting.find(row => row.id === second.inboxId).podcastStyle, 'auto');
+  assert.equal((await request(port, '/api/tasks/' + second.inboxId, 'DELETE')).status, 409);
+  assert.equal((await request(phone, '/api/inbox/' + second.inboxId, 'DELETE', undefined, auth)).status, 409);
+  assert.equal((await request(phone, '/api/inbox/' + second.inboxId + '/retry', 'POST', {}, auth)).status, 409);
   gate.resolve();
   let finished;
   const deadline = Date.now() + 5000;
@@ -295,6 +312,9 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
   fs.unlinkSync(path.join(dirs.dataDir, 'tasks', second.inboxId + '.json'));
   const missing = (await mobileInbox()).find(row => row.id === second.inboxId);
   assert.deepEqual([missing.status, missing.taskStatus, missing.podcastId], ['queued', null, null]);
+  assert.equal((await request(phone, '/api/inbox/' + second.inboxId + '/retry', 'POST', {}, auth)).status, 409);
+  assert.equal((await request(phone, '/api/inbox/' + second.inboxId, 'DELETE', undefined, auth)).status, 200);
+  assert.deepEqual(JSON.parse(fs.readFileSync(dirs.file)).items.map(item => item.id), [third.inboxId, first.inboxId]);
 });
 
 test('手机链接在重启后断点续跑时仍执行公网抓取规则', async t => {
@@ -403,3 +423,178 @@ test('缺模型凭据时接力失败可立即释放回待处理，未建立任�
   assert.equal(fs.existsSync(path.join(dirs.dataDir, 'tasks', id + '.json')), false);
   assert.notEqual((await request(port, route + '/claim', 'POST', {})).data.claimToken, claimToken);
 });
+
+async function pairedInbox(port) {
+  const { data: lan } = await request(port, '/api/lan-companion/start', 'POST', {});
+  const paired = await request(lan.port, '/listen' + new URL(lan.url).search);
+  const headers = { cookie: paired.headers.get('set-cookie').split(';')[0] };
+  return (route, method, body) => request(lan.port, route, method, body, headers);
+}
+
+async function waitForTask(port, id, status) {
+  const deadline = Date.now() + 5000;
+  do {
+    const { data } = await request(port, '/api/tasks/' + id);
+    if (data?.status === status) return data;
+    await delay(5);
+  } while (Date.now() < deadline);
+  assert.fail('任务未进入 ' + status);
+}
+
+for (const terminal of ['failed', 'cancelled']) {
+  test(terminal + ' 投递重试后重新领取、使用新配置生成，清队列后成品仍可播放', async t => {
+    const dirs = scratch(t);
+    const entered = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const offlineScript = { podcastTitle: '离线新节目', dialogue: [{ speaker: '阿泽', text: '一段合成文本' }] };
+    const calls = [];
+    const fresh = { apiKey: 'synthetic-new-local-key', baseURL: 'https://new-model.example' };
+    const options = { ...dirs, getLanInterfaces, host: '127.0.0.1', port: 0,
+      scriptGenerator({ title, content, podcastStyle, apiKey }) {
+        calls.push({ title, content, podcastStyle, apiKey });
+        if (calls.length > 1) return offlineScript;
+        entered.resolve();
+        if (terminal === 'failed') throw new Error('模拟失败 ' + apiKey);
+        return finish.promise;
+      },
+      ttsSynthesizer: async dialogue => ({ dialogue, totalDuration: 1 }),
+      audioMerger: async (_files, dest) => fs.writeFileSync(dest, 'offline playable audio'),
+    };
+    const first = await startServer(options);
+    t.after(() => first.close());
+    t.after(() => finish.resolve(offlineScript));
+    const phone = await pairedInbox(first.port);
+    const source = { ...article, podcastStyle: 'debate' };
+    const { data: item } = await phone('/api/inbox', 'POST', source);
+    const route = '/api/inbox/' + item.id;
+    const taskPath = '/api/tasks/' + item.id;
+    const { data: claim } = await request(first.port, route + '/claim', 'POST');
+    for (const [path, method] of [[route, 'DELETE'], [route + '/retry', 'POST']]) {
+      assert.equal((await phone(path, method)).status, 409);
+    }
+    const params = { inboxId: item.id, claimToken: claim.claimToken, ...credentials };
+    assert.equal((await request(first.port, '/api/tasks', 'POST', params)).status, 202);
+    await entered.promise;
+    if (terminal === 'cancelled') {
+      assert.equal((await request(first.port, taskPath, 'DELETE')).status, 409);
+      assert.equal((await phone(route, 'DELETE')).status, 409);
+      assert.equal((await phone(route + '/retry', 'POST')).status, 409);
+      assert.equal((await request(first.port, taskPath + '/cancel', 'POST')).status, 200);
+      // Cancellation has been saved, but the running generator still owns its slot.
+      assert.equal((await request(first.port, taskPath, 'DELETE')).status, 409);
+      assert.equal((await phone(route + '/retry', 'POST')).status, 409);
+      finish.resolve(offlineScript);
+    }
+    await waitForTask(first.port, item.id, terminal);
+    const retried = await Promise.all([phone(route + '/retry', 'POST'), request(first.port, route + '/retry', 'POST')]);
+    assert.deepEqual(retried.map(r => r.status).sort(), [200, 409]);
+    const pending = retried.find(r => r.status === 200).data;
+    assert.deepEqual([pending.id, pending.status, pending.taskId, pending.title, pending.content, pending.podcastStyle],
+      [item.id, 'pending', null, source.title, source.content, source.podcastStyle]);
+    assert.deepEqual((await phone('/api/inbox')).data, (await request(first.port, '/api/inbox')).data);
+    assert.equal((await request(first.port, taskPath)).status, 404);
+    assert.equal((await request(first.port, '/api/tasks', 'POST', params)).status, 409);
+    await first.close();
+
+    const next = await startServer(options);
+    t.after(() => next.close());
+    const mobile = await pairedInbox(next.port);
+    const [ready] = (await mobile('/api/inbox')).data.items;
+    assert.deepEqual([ready.status, ready.taskStatus, ready.errorMessage], ['pending', null, null]);
+    const claim2 = (await request(next.port, route + '/claim', 'POST')).data;
+    assert.notEqual(claim2.claimToken, claim.claimToken);
+    assert.equal((await request(next.port, '/api/tasks', 'POST', params)).status, 409);
+    const again = () => request(next.port, '/api/tasks', 'POST', { inboxId: item.id, claimToken: claim2.claimToken, ...fresh });
+    const results = await Promise.all([again(), again()]);
+    assert.deepEqual(results.map(r => r.status), [202, 202]);
+    const id = results[0].data.id;
+    assert.notEqual(id, item.id);
+    assert.equal(results[1].data.id, id);
+    assert.equal((await request(next.port, route + '/bind', 'POST', { taskId: id, claimToken: claim2.claimToken })).status, 200);
+    const done = await waitForTask(next.port, id, 'completed');
+    assert.equal(done.podcastId, id);
+    assert.deepEqual(calls, [credentials, fresh].map(({ apiKey }) =>
+      ({ title: source.title, content: source.content, podcastStyle: source.podcastStyle, apiKey })));
+    const taskBytes = fs.readFileSync(path.join(dirs.dataDir, 'tasks', id + '.json'), 'utf8');
+    const row = (await mobile('/api/inbox')).data.items[0];
+    assert.deepEqual([row.id, row.taskId, row.taskStatus, row.errorMessage], [item.id, id, 'completed', null]);
+    for (const blob of [JSON.stringify(row), taskBytes, fs.readFileSync(dirs.file, 'utf8')]) {
+      for (const secret of [credentials.apiKey, credentials.baseURL, fresh.apiKey, fresh.baseURL, claim.claimToken, claim2.claimToken]) {
+        assert.ok(!blob.includes(secret));
+      }
+    }
+    assert.equal((await mobile(route + '/retry', 'POST')).status, 409);
+    if (terminal === 'failed') {
+      assert.equal((await mobile(route, 'DELETE')).status, 200);
+      assert.equal((await request(next.port, '/api/tasks/' + id)).data.status, 'completed');
+    }
+    assert.equal((await request(next.port, '/api/tasks/' + id, 'DELETE')).status, 200);
+    assert.deepEqual((await mobile('/api/inbox')).data.items, []);
+    assert.deepEqual((await request(next.port, '/api/tasks')).data.items, []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(dirs.file)).items, []);
+    await next.close();
+    const reopened = await startServer(options);
+    t.after(() => reopened.close());
+    const player = await pairedInbox(reopened.port);
+    assert.deepEqual((await player('/api/inbox')).data.items, []);
+    assert.deepEqual((await request(reopened.port, '/api/tasks')).data.items, []);
+    for (const audio of [await player('/podcasts/' + id + '/full_podcast.mp3'),
+      await request(reopened.port, '/podcasts/' + id + '/full_podcast.mp3')]) {
+      assert.equal(audio.text, 'offline playable audio');
+    }
+  });
+}
+
+for (const operation of ['retry', 'delete', 'deleteTask']) {
+  test(operation + ' 清理工作目录后收件箱写入中断，重启自动收尾', async t => {
+    const dirs = scratch(t);
+    const options = { ...dirs, adminToken, getLanInterfaces, host: '127.0.0.1', port: 0,
+      isLoopbackRequest: req => !req.get('x-test-remote'),
+      scriptGenerator: () => ({ podcastTitle: '离线节目', dialogue: [{ speaker: '阿泽', text: '离线测试' }] }),
+      ttsSynthesizer(_dialogue, dir) {
+        fs.writeFileSync(path.join(dir, 'sentence_000.mp3'), 'synthetic partial audio');
+        throw new Error('离线中断');
+      },
+    };
+    const first = await startServer(options);
+    t.after(() => first.close());
+    const item = (await request(first.port, '/api/inbox', 'POST', article)).data;
+    const id = item.id, route = '/api/inbox/' + id;
+    const { claimToken } = (await request(first.port, route + '/claim', 'POST')).data;
+    await request(first.port, '/api/tasks', 'POST', { inboxId: id, claimToken, ...credentials });
+    await waitForTask(first.port, id, 'failed');
+    const checkpoint = path.join(dirs.dataDir, 'tasks', id + '.json');
+    const audioDir = path.join(dirs.podcastsDir, id);
+    assert.ok(fs.existsSync(checkpoint));
+    assert.ok(fs.existsSync(audioDir));
+    const rename = fs.renameSync;
+    const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === dirs.file) throw Object.assign(new Error('模拟替换投递文件失败'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    const mobile = await pairedInbox(first.port);
+    const admin = { 'x-test-remote': 'true', 'x-admin-token': adminToken };
+    const reply = operation === 'deleteTask' ? await request(first.port, '/api/tasks/' + id, 'DELETE', undefined, admin) :
+      await mobile(route + (operation === 'retry' ? '/retry' : ''), operation === 'retry' ? 'POST' : 'DELETE');
+    assert.equal(reply.status, 500);
+    fault.mock.restore();
+    assert.equal(fs.existsSync(checkpoint), false);
+    assert.equal(fs.existsSync(audioDir), false);
+    assert.equal(JSON.parse(fs.readFileSync(dirs.file)).items[0].taskId, id);
+    const journal = path.join(dirs.dataDir, '.inbox-cleanup.json');
+    for (const value of [credentials.apiKey, credentials.baseURL, claimToken, dirs.dataDir, article.content]) {
+      assert.ok(!fs.readFileSync(journal, 'utf8').includes(value));
+    }
+    await first.close();
+    const next = await startServer(options);
+    t.after(() => next.close());
+    assert.equal(fs.existsSync(journal), false);
+    assert.deepEqual((await request(next.port, '/api/tasks')).data.items, []);
+    const rows = (await request(next.port, '/api/inbox')).data.items;
+    if (operation === 'retry') {
+      assert.deepEqual(rows.map(row => [row.id, row.status, row.taskId, row.errorMessage]), [[id, 'pending', null, null]]);
+    } else {
+      assert.deepEqual(rows, []);
+    }
+  });
+}

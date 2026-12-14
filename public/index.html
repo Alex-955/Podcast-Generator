@@ -313,7 +313,10 @@
         </section>
 
         <section id="queuePanel" class="elevated-sheet queue-panel hidden" aria-labelledby="queueHeading">
-          <div class="section-head"><h2 id="queueHeading" class="rail-heading">生成队列</h2></div>
+          <div class="section-head">
+            <h2 id="queueHeading" class="rail-heading">生成队列</h2>
+            <button type="button" id="clearFailedTasks" class="btn btn-ghost btn-sm hidden" title="删除队列中显示的失败和已取消记录">清理失败记录</button>
+          </div>
           <ul id="queueList" class="queue-list"></ul>
         </section>
 

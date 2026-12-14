@@ -4410,8 +4410,8 @@ button {
 .inbox-auto input { margin: 0; accent-color: var(--accent); }
 #inboxCount { color: var(--ink-muted); font-size: 12px; }
 .inbox-panel .queue-list:empty, .inbox-panel .queue-error:empty { display: none; }
-.inbox-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
-.inbox-actions .btn { min-height: 34px; }
+.queue-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.queue-row-actions .btn { min-height: 34px; }
 .queue-panel { padding: 16px; }
 .queue-panel .section-head { margin: 0; }
 .queue-list { list-style: none; margin: 6px 0 0; padding: 0; max-height: 24rem; overflow: auto; }
