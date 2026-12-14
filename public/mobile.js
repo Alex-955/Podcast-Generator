@@ -9,6 +9,7 @@
 
   const SPEEDS = [0.8, 1.0, 1.25, 1.5, 1.75, 2.0];
   const STYLE_LABELS = {
+    auto: 'AI 自动推荐',
     deep_dive: '深度主讲',
     dialogue: '轻松对谈',
     debate: '正反交锋',
@@ -245,7 +246,7 @@
     event.preventDefault();
     if (state.inboxSubmitting) return;
     const mode = state.inboxMode;
-    const podcastStyle = dom.style.value || 'deep_dive';
+    const podcastStyle = dom.style.value || 'auto';
     const input = mode === 'url' ? dom.urls : dom.content;
     const raw = input.value;
     const title = dom.articleTitle.value.trim();

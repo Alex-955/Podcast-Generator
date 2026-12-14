@@ -49,7 +49,7 @@ function checkSourcePrivacy(value, secrets) {
 
 function sourceFields(payload, secrets) {
   if (!payload || !['url', 'text'].includes(payload.mode)) throw new InputError('投递方式须为链接或正文');
-  const podcastStyle = normalizePodcastStyle(payload.podcastStyle);
+  const podcastStyle = normalizePodcastStyle(payload.podcastStyle, { allowAuto: true });
   if (payload.mode === 'url') {
     if (typeof payload.url !== 'string') throw new InputError('请输入文章链接');
     const url = assertValidUrl(payload.url);
@@ -95,7 +95,7 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
             !['url', 'text'].includes(mode) || ![url, title, content].every(value => typeof value === 'string') ||
             (taskId !== null && taskId !== id) || (status === 'queued' && !taskId) ||
             ![createdAt, updatedAt].every(date => typeof date === 'string' && Number.isFinite(Date.parse(date)))) throw corrupt();
-        return { id, mode, url, title, content, podcastStyle: normalizePodcastStyle(podcastStyle), status, taskId, createdAt, updatedAt };
+        return { id, mode, url, title, content, podcastStyle: normalizePodcastStyle(podcastStyle, { allowAuto: true }), status, taskId, createdAt, updatedAt };
       });
     } catch { throw corrupt(); }
 

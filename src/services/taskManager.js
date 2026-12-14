@@ -6,6 +6,7 @@ const { redactCollectionText } = require('./collectionStore');
 const { atomicWrite } = require('./atomicWrite');
 const { extractArticle, assertValidUrl, assertSafeFetchTarget } = require('./extractor');
 const { generatePodcastScript, normalizePodcastStyle, PODCAST_STYLES } = require('./scriptEngine');
+const { recommendPodcastStyle } = require('./styleRecommender');
 const { synthesizeDialogueScript, DEFAULT_VOICES, sentenceFileName, TTS_CHECKPOINT_FILENAME } = require('./ttsService');
 const { getCredentials, llmSecrets, validateLlmSettings } = require('./llmCredentials');
 const { redactProviderDetail } = require('./providerHttp');
@@ -427,6 +428,7 @@ function createTaskManager({
     // Restarting the extractor requires the original article URL, including any article signature.
     if (mode === 'url' && typeof url === 'string' && /^https?:\/\//i.test(url) && !containsSecrets(sensitive, url)) input.url = url;
     const record = { ...dto, input, ...(task.publicFetchOnly && { publicFetchOnly: true }),
+      ...(task.autoStyleResolved && { autoStyleResolved: true }),
       ...(task.targetPodcastId && { mode: 'resynthesize', baseVersion: task.baseVersion }),
       ttsScopeHash: task.ttsScopeHash, ttsAccountHash: task.ttsAccountHash, sourceContent: task.sourceContent,
       script: task.script, ...(task.clearPending && { clearPending: true }) };
@@ -443,7 +445,7 @@ function createTaskManager({
     const task = storedTask(tasksDir, id, optional);
     if (!task) return;
     const legacyStyle = task.script ? 'dialogue' : 'deep_dive';
-    task.podcastStyle = normalizePodcastStyle(task.podcastStyle === undefined ? legacyStyle : task.podcastStyle);
+    task.podcastStyle = normalizePodcastStyle(task.podcastStyle === undefined ? legacyStyle : task.podcastStyle, { allowAuto: !task.script });
     if (!SOURCE_TYPES.has(task.sourceType)) task.sourceType = task.targetPodcastId ? null : inferSourceType(task.input.mode);
     if (isPending(task) && !scheduledTasks().some(item => item.id === id)) {
       task.status = 'failed';
@@ -729,8 +731,22 @@ function createTaskManager({
       }
       if (!task.script) {
         enter('script');
+        const article = { title: task.input.title, content: task.sourceContent, ...creds };
+        if (task.podcastStyle === 'auto') {
+          let style = 'deep_dive';
+          try {
+            const recommendation = await recommendPodcastStyle(article, { signal, llmRequest, lookup });
+            style = recommendation.style;
+          } catch {
+            // Recommendation is optional. The script still uses the full article.
+          }
+          signal.throwIfAborted();
+          task.podcastStyle = style;
+          task.autoStyleResolved = true;
+          save(task);
+        }
         const script = await scriptGenerator({
-          title: task.input.title, content: task.sourceContent, podcastStyle: task.podcastStyle, ...creds, signal, llmRequest, lookup,
+          ...article, podcastStyle: task.podcastStyle, signal, llmRequest, lookup,
         });
         signal.throwIfAborted();
         if (containsSecrets(speech.secrets, script)) throw new Error('模型返回内容包含敏感凭据，已拦截并中止保存');
@@ -859,7 +875,7 @@ function createTaskManager({
       }
     }
     assertAcceptingTasks();
-    const podcastStyle = normalizePodcastStyle(payload.podcastStyle);
+    const podcastStyle = normalizePodcastStyle(payload.podcastStyle, { allowAuto: true });
     const sourceType = resolveSourceType(payload);
     assertCapacity();
     const creds = getCredentials(payload);
@@ -928,10 +944,11 @@ function createTaskManager({
 
   function resumeTask(id, payload = {}) {
     assertAcceptingTasks();
-    const requestedStyle = payload.podcastStyle === undefined ? undefined : normalizePodcastStyle(payload.podcastStyle);
+    const requestedStyle = payload.podcastStyle === undefined ? undefined : normalizePodcastStyle(payload.podcastStyle, { allowAuto: true });
     const task = readTask(id);
     if (!['failed', 'cancelled'].includes(task.status)) throw httpError(409, '当前任务状态无法续跑');
-    const podcastStyle = requestedStyle ?? task.podcastStyle;
+    const reuseAutoStyle = requestedStyle === 'auto' && (task.autoStyleResolved || task.targetPodcastId);
+    const podcastStyle = reuseAutoStyle ? task.podcastStyle : requestedStyle ?? task.podcastStyle;
     const styleChanged = podcastStyle !== task.podcastStyle;
     if (task.targetPodcastId) {
       const previous = getPodcast(task.targetPodcastId);
@@ -952,7 +969,10 @@ function createTaskManager({
     }
     const speech = resolveSpeech(payload, creds, task);
     const workDir = workingDirectory(task);
-    if (styleChanged) task.script = null;
+    if (styleChanged) {
+      task.script = null;
+      delete task.autoStyleResolved;
+    }
     const scriptChanged = !styleChanged && sanitizeTaskScript(task,
       metadataSecrets(task, [...speech.secrets, creds.baseURL, ...[workDir, cacheDir, tasksDir].map(filterSensitivePath)]));
     if (styleChanged || scriptChanged || speech.changed || task.clearPending) {

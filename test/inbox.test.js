@@ -9,6 +9,7 @@ const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createApp, startServer } = require('../server');
 const { createInboxStore } = require('../src/services/inboxStore');
+const { completion, response } = require('./helpers/llmFixture');
 
 const article = { mode: 'text', title: '离线标题', content: '这是合成的文章正文。' };
 const articleUrl = 'https://mp.weixin.qq.com/s?__biz=public-doc&mid=123&sn=abc&token=article-signature#rd';
@@ -204,12 +205,18 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
   const dirs = scratch(t);
   const gate = Promise.withResolvers();
   const seen = [];
+  const recommended = [];
   const port = await server(t, dirs, {
     queueCapacity: 2,
     extractor: async ({ url }, { publicOnly }) => {
       assert.equal(url, articleUrl);
       assert.equal(publicOnly, true);
       return { title: '来自链接', content: '离线抓取的正文' };
+    },
+    llmRequest: async (_url, { body }) => {
+      const source = JSON.parse(JSON.parse(body).messages[1].content);
+      recommended.push(source);
+      return response(completion(JSON.stringify({ style: source.title === article.title ? 'dialogue' : 'debate' })));
     },
     scriptGenerator: async ({ title, content, podcastStyle }) => {
       seen.push({ title, content, podcastStyle });
@@ -231,10 +238,11 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
     assert.equal(posted.status, 201);
     const id = posted.data.id;
     const claimed = await request(port, '/api/inbox/' + id + '/claim', 'POST', {});
+    assert.equal(claimed.data.podcastStyle, body.podcastStyle ?? 'deep_dive');
     return { inboxId: id, claimToken: claimed.data.claimToken };
   }
-  const first = await submit({ ...article, podcastStyle: 'dialogue' });
-  const second = await submit({ mode: 'url', url: articleUrl });
+  const first = await submit({ ...article, podcastStyle: 'auto' });
+  const second = await submit({ mode: 'url', url: articleUrl, podcastStyle: 'auto' });
   const make = (item, extra = {}) => request(port, '/api/tasks', 'POST', { ...item, ...credentials, ...extra });
   const control = (item, action, body) => request(port, '/api/inbox/' + item.inboxId + '/' + action, 'POST', {
     claimToken: item.claimToken, ...body,
@@ -257,6 +265,7 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
   assert.equal(waiting.find(row => row.id === first.inboxId).stage, 'script');
   assert.equal(waiting.find(row => row.id === second.inboxId).queuePosition, 1);
   assert.equal(waiting.find(row => row.id === second.inboxId).taskStatus, 'queued');
+  assert.equal(waiting.find(row => row.id === second.inboxId).podcastStyle, 'auto');
   gate.resolve();
   let finished;
   const deadline = Date.now() + 5000;
@@ -269,8 +278,10 @@ test('接力遵循原条目，重复创建与绑定只生成一个任务，轮�
   assert.deepEqual([complete.taskStatus, complete.stage, complete.stageLabel, complete.podcastId, complete.podcastTitle],
     ['completed', 'done', '生成完成', first.inboxId, '合成节目']);
   assert.equal((await request(phone, '/podcasts/' + complete.podcastId + '/full_podcast.mp3', 'GET', undefined, auth)).status, 200);
+  assert.equal((await request(port, '/api/podcasts/' + complete.podcastId)).data.podcastStyle, 'dialogue');
   assert.equal(seen.length, 2);
-  assert.deepEqual(seen[1], { title: '来自链接', content: '离线抓取的正文', podcastStyle: 'deep_dive' });
+  assert.deepEqual(seen[1], { title: '来自链接', content: '离线抓取的正文', podcastStyle: 'debate' });
+  assert.deepEqual(recommended, seen.map(({ title, content }) => ({ title, content })));
   assert.match(finished.find(row => row.id === second.inboxId).errorMessage, /合成故障/);
 
   const sorted = fs.readdirSync(path.join(dirs.dataDir, 'tasks')).sort();

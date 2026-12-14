@@ -9,7 +9,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { buildSentenceTimeline, SENTENCE_GAP_SECONDS } = require('../src/services/ttsService');
+const { buildSentenceTimeline, synthesizeDialogueScript, SENTENCE_GAP_SECONDS } = require('../src/services/ttsService');
 const { makeMp3, HEADER_24K, HEADER_48K, FRAME_SIZE_48K, FRAME_SIZE_24K } = require('./helpers/mp3Fixtures');
 const { scanMp3Format, parseFrameHeader, xingOffset, computeGap, buildSilenceFrames, analyzeMp3, isValidMp3 } = require('../src/services/mp3Utils');
 const { concatenateAudioFiles } = require('../src/services/audioMerger');
@@ -291,7 +291,7 @@ test('无片头时用三种停顿拼接，相邻字幕界限落在对应的实�
     fs.writeFileSync(entry.filePath, bytes);
     return bytes;
   });
-  const timeline = buildSentenceTimeline(entries, { introPath: path.join(dir, 'missing.mp3') });
+  const timeline = buildSentenceTimeline(entries);
   const output = path.join(dir, 'full.mp3');
   concatenateAudioFiles(entries.map(entry => entry.filePath), output, timeline.mergeOptions);
   const gapFrames = [0, 8, 18, 23, 18];
@@ -365,7 +365,7 @@ const introProfiles = [
 ];
 
 for (const { name, sampleRate, channels, bitrate, header } of introProfiles) {
-  test(name + ' 是无标签的纯 MP3，自动选入成品并按帧顺延两句字幕', t => {
+  test(name + ' 是无标签的纯 MP3，开启片头后按规格选入成品并按帧顺延两句字幕', t => {
     const asset = path.join(introDir, name);
     const stat = fs.lstatSync(asset);
     assert.ok(stat.isFile() && stat.size <= 256 * 1024);
@@ -395,7 +395,7 @@ for (const { name, sampleRate, channels, bitrate, header } of introProfiles) {
 
     const speech = { header, frameSize: parseFrameHeader(header, 0).frameLength };
     const { dir, entries } = setupEntries(t, [7, 11], speech);
-    const timeline = buildSentenceTimeline(entries);
+    const timeline = buildSentenceTimeline(entries, { includeIntro: true });
     const file = path.join(dir, 'full.mp3');
     concatenateAudioFiles(entries.map(entry => entry.filePath), file, timeline.mergeOptions);
     const merged = fs.readFileSync(file);
@@ -411,6 +411,24 @@ for (const { name, sampleRate, channels, bitrate, header } of introProfiles) {
   });
 }
 
+test('逐句合成默认从人声开始，显式开启片头才顺延首句', async t => {
+  const { dir } = setupEntries(t, []);
+  const audio = makeMp3(5);
+  const provider = { id: 'offline', model: 'fixture', synthesizeToFile({ outputPath }) {
+    fs.writeFileSync(outputPath, audio);
+    return { bytes: audio.length, duration: 0.12 };
+  } };
+  const lines = [{ speaker: '小晓', text: '我们从这里说起。' }];
+  for (const options of [{}, { includeIntro: true }]) {
+    const result = await synthesizeDialogueScript(lines, dir, undefined, { provider, ...options });
+    const output = path.join(dir, 'full.mp3');
+    concatenateAudioFiles(result.dialogue.map(line => line.filePath), output, result.mergeOptions);
+    const intro = options.includeIntro ? fs.readFileSync(path.join(introDir, 'intro.mp3')) : Buffer.alloc(0);
+    assert.deepEqual(fs.readFileSync(output), Buffer.concat([intro, audio]));
+    approx(result.dialogue[0].startTime, options.includeIntro ? analyzeMp3(intro).durationSeconds : 0);
+  }
+});
+
 test('未覆盖的格式从人声开始，已有预置片头也不覆盖显式路径', t => {
   const { entries, dir } = setupEntries(t, [4], { header: HEADER_48K, frameSize: FRAME_SIZE_48K });
   const output = path.join(dir, 'full.mp3');
@@ -420,7 +438,7 @@ test('未覆盖的格式从人声开始，已有预置片头也不覆盖显式�
     concatenateAudioFiles([entries[0].filePath], output, timeline.mergeOptions);
     assert.deepEqual(fs.readFileSync(output), fs.readFileSync(entries[0].filePath));
   };
-  checkSpeechOnly();
+  checkSpeechOnly({ includeIntro: true });
   const speech = { header: introProfiles[1].header, frameSize: 576 };
   fs.writeFileSync(entries[0].filePath, makeMp3(4, speech));
   const introPath = path.join(dir, 'custom.mp3');
@@ -429,6 +447,7 @@ test('未覆盖的格式从人声开始，已有预置片头也不覆盖显式�
   checkSpeechOnly({ introPath });
   const custom = makeMp3(63, speech);
   fs.writeFileSync(introPath, custom);
+  checkSpeechOnly({ includeIntro: false, introPath });
   const timeline = buildSentenceTimeline(entries, { introPath });
   assert.deepEqual(timeline.mergeOptions.introAudio, custom);
   approx(timeline.sentences[0].startTime, 63 * 1152 / 32000);
@@ -445,10 +464,10 @@ test('旧安装仅有 intro.mp3 时继续校验实际格式，兼容才拼入', 
   }
   const legacy = path.join(dir, 'intro.mp3');
   fs.writeFileSync(legacy, makeMp3(100));
-  assert.equal(buildSentenceTimeline(entries).sentences[0].startTime, 0);
+  assert.equal(buildSentenceTimeline(entries, { includeIntro: true }).sentences[0].startTime, 0);
   const compatible = makeMp3(64, speech);
   fs.writeFileSync(legacy, compatible);
-  const timeline = buildSentenceTimeline(entries);
+  const timeline = buildSentenceTimeline(entries, { includeIntro: true });
   assert.deepEqual(timeline.mergeOptions.introAudio, compatible);
   approx(timeline.sentences[0].startTime, 64 * 1152 / 32000);
 });

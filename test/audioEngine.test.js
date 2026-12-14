@@ -8,7 +8,8 @@ const vm = require('node:vm');
 const script = readFileSync(require.resolve('../public/audioEngine.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function player(firstSentenceStart, { render = async () => ({}) } = {}) {
+function player(firstSentenceStart, { render = async () => ({}), resume = async ctx => { ctx.state = 'running'; } } = {}) {
+  let context;
   const sources = [];
   const timers = new Map();
   let timerId = 0;
@@ -29,7 +30,12 @@ function player(firstSentenceStart, { render = async () => ({}) } = {}) {
     createBiquadFilter() { return node({ frequency: param(), Q: param(), gain: param() }); }
   }
   class LiveGraph extends Graph {
+    constructor() { super(); context = this; }
+    state = 'running';
     currentTime = 0;
+    resume() { return resume(this); }
+    async suspend() { this.state = 'suspended'; }
+    async close() { this.state = 'closed'; }
     createMediaElementSource() { return node(); }
     createDynamicsCompressor() {
       return node({ threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() });
@@ -74,7 +80,7 @@ function player(firstSentenceStart, { render = async () => ({}) } = {}) {
     timers.delete(timer[0]);
     timer[1].fn();
   }
-  return { engine, media, sources, timers, tick, fireTimer };
+  return { engine, media, sources, timers, tick, fireTimer, get context() { return context; } };
 }
 
 test('录制片头独奏，切换配乐或暂停恢复后仍按媒体时间在首句前淡入一次', async () => {
@@ -86,14 +92,14 @@ test('录制片头独奏，切换配乐或暂停恢复后仍按媒体时间在�
   await engine.setBgmMode('airy');
   engine.requestPause();
   await engine.requestPlay();
-  tick(1.99);
+  tick(1.79);
   await settle();
   assert.equal(sources.length, 0);
-  tick(2.01);
+  tick(1.81);
   tick(2.2);
   await settle();
   assert.equal(sources.length, 1);
-  assert.deepEqual(sources[0].gain.ramps, [[0.105, 0.4]]);
+  assert.deepEqual(sources[0].gain.ramps, [[0.165, 0.6]]);
 });
 
 test('从正文起播、暂停后续播、从正文拖回片头并再快进时跟随播放位置', async () => {
@@ -137,7 +143,7 @@ test('无录制片头时仍先播放 2.3 秒内置前奏，关闭配乐则直接
   assert.equal(media.paused, true);
   assert.deepEqual(sources[0].gain.ramps, [[0.34, 0.45]]);
   fireTimer(1950);
-  assert.deepEqual(sources[0].gain.ramps.at(-1), [0.105, 0.85]);
+  assert.deepEqual(sources[0].gain.ramps.at(-1), [0.165, 0.85]);
   fireTimer(2300);
   assert.equal(media.paused, false);
   assert.equal(engine.getPhase(), 'playing');
@@ -166,7 +172,7 @@ test('尾奏期间点字幕回听会撤销尾奏淡出并恢复正文配乐音�
   assert.equal(engine.getPhase(), 'playing');
   assert.equal(timers.size, 0);
   assert.equal(sources.length, 1);
-  assert.deepEqual(gain.ramps, [[0.105, 0.35]]);
+  assert.deepEqual(gain.ramps, [[0.165, 0.35]]);
   tick(5);
   assert.equal(gain.ramps.length, 1);
 });
@@ -201,3 +207,58 @@ for (const firstReady of ['warm', 'airy']) {
     assert.equal(media.paused, false);
   });
 }
+
+test('录制片头首次渲染配乐失败后，在后续媒体时间更新时重试', async () => {
+  let attempts = 0;
+  const { engine, tick, sources } = player(2.2, { render: async () => {
+    if (++attempts === 1) throw new Error('fixture render unavailable');
+    return {};
+  } });
+  await engine.requestPlay();
+  tick(2);
+  await settle();
+  assert.equal(sources.length, 0);
+  tick(2.3);
+  tick(2.4);
+  await settle();
+  assert.equal(attempts, 2);
+  assert.equal(sources.length, 1);
+  assert.deepEqual(sources[0].gain.ramps, [[0.165, 0.6]]);
+});
+
+test('音频上下文中断时放弃未完成的底乐请求，恢复后只启动一次', async () => {
+  const buffer = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let resumeCalls = 0;
+  const p = player(2.2, { render: () => buffer.promise, resume: () => { resumeCalls++; return resume.promise; } });
+  await p.engine.seekAndPlay(4);
+  p.context.state = 'interrupted';
+  p.tick(4.1);
+  p.tick(4.2);
+  buffer.resolve({});
+  await settle();
+  assert.equal(p.sources.length, 0);
+  assert.equal(resumeCalls, 1);
+  p.context.state = 'running';
+  resume.resolve();
+  p.tick(4.4);
+  await settle();
+  p.tick(4.6);
+  assert.equal(p.sources.length, 1);
+  assert.deepEqual(p.sources[0].gain.ramps, [[0.165, 0.6]]);
+});
+
+test('切换节目时旧的底乐请求不会覆盖新节目的淡入', async () => {
+  const pending = Promise.withResolvers();
+  const p = player(2.2, { render: () => pending.promise });
+  await p.engine.seekAndPlay(7);
+  p.engine.requestPause();
+  p.engine.loadPodcast({ sentences: [{ startTime: 3, endTime: 25 }] });
+  await p.engine.seekAndPlay(0.5);
+  pending.resolve({});
+  await settle();
+  assert.equal(p.sources.length, 0);
+  p.tick(2.7);
+  await settle();
+  assert.equal(p.sources.length, 1);
+});

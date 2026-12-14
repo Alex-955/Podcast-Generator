@@ -43,12 +43,13 @@
     visionConfig: 'ai_podcast_vision_config',
     ttsConfig: 'ai_podcast_tts_config',
     podcastStyle: 'ai_podcast_script_style',
+    batchStyle: 'inkcast_batch_style',
     autoCheckUpdates: 'ai_podcast_auto_check_updates',
     inboxAuto: 'inkcast_inbox_auto',
     ignoredUpdateVersion: 'ai_podcast_ignored_update_version',
   };
 
-  const DEFAULT_APP_VERSION = '1.2.0';
+  const DEFAULT_APP_VERSION = '1.2.1';
   const OFFICIAL_DOWNLOAD_URL = 'https://podcast.ai955.xyz/#onboarding';
   const OFFICIAL_RELEASE_URL = 'https://github.com/Alex-955/Podcast-Generator/releases/latest';
   const WELCOME_SAMPLE_META = [
@@ -209,6 +210,7 @@
   };
 
   const PODCAST_STYLE_LABELS = {
+    auto: 'AI 自动推荐',
     deep_dive: '深度主讲',
     dialogue: '轻松对谈',
     debate: '正反交锋',
@@ -225,8 +227,8 @@
 
   const TTS_GUIDES = {
     minimax: '默认采用新一代 speech-2.8-turbo（比 02-hd 省约 43% 费用），内置句间节流防 1002 限流。前往 platform.minimaxi.com 创建 API Key 即可使用。',
-    volcengine: '字节跳动豆包大模型语音（小天 2.0 + Vivi 2.0 搭配自然）。在 console.volcengine.com/speech/app 开通「大模型语音合成」后获取 API Key。',
-    edge: '免配置密钥的微软神经网络语音试用通道；因非官方公开接口，近期偶发 403 限流且拟真度一般，长期稳定制作建议使用 MiniMax 或火山豆包。',
+    volcengine: '长篇收听首选豆包语音 V3。试试小天和 Vivi 的双人搭配，语气自然，适合连续收听。在 console.volcengine.com/speech/app 开通「大模型语音合成」后获取 API Key。',
+    edge: '免费试听，无需语音密钥。遇到限流，或希望长篇对话更自然，可以选择火山引擎（豆包语音 V3）。',
   };
 
   const DEFAULT_TTS_CONFIG = {
@@ -932,9 +934,10 @@
       } else {
         dom.confirmStyleDesc.classList.remove('is-recommended');
         const baseDesc = PODCAST_STYLE_DESCS[style] || PODCAST_STYLE_DESCS.deep_dive;
-        dom.confirmStyleDesc.textContent = draft?.styleRecommendLoading
-          ? `${baseDesc} · AI 正在判断更适合的风格…`
-          : baseDesc;
+        let description = baseDesc;
+        if (draft?.styleRecommendLoading) description += ' · AI 正在判断更适合的风格…';
+        else if (draft?.styleRecommendFailed) description += ' · 自动推荐暂不可用，可手动切换';
+        dom.confirmStyleDesc.textContent = description;
       }
     }
   }
@@ -947,7 +950,9 @@
     }
     const controller = new AbortController();
     state.styleRecommendAbortController = controller;
+    draft.styleRecommendation = null;
     draft.styleRecommendLoading = true;
+    draft.styleRecommendFailed = false;
     updatePodcastStyleUI();
 
     try {
@@ -962,9 +967,10 @@
         }),
       });
       const current = state.confirmedDraft;
-      if (!current || current.draftId !== draftId) return;
+      if (!current || current.draftId !== draftId || controller.signal.aborted) return;
       current.styleRecommendLoading = false;
       const recStyle = PODCAST_STYLES.includes(data?.style) ? data.style : '';
+      current.styleRecommendFailed = !recStyle;
       if (recStyle) {
         current.styleRecommendation = {
           style: recStyle,
@@ -977,8 +983,9 @@
       updatePodcastStyleUI();
     } catch {
       const current = state.confirmedDraft;
-      if (current && current.draftId === draftId) {
+      if (current && current.draftId === draftId && !controller.signal.aborted) {
         current.styleRecommendLoading = false;
+        current.styleRecommendFailed = true;
         updatePodcastStyleUI();
       }
     } finally {
@@ -1673,7 +1680,6 @@
     dom.batchControls.classList.toggle('hidden', !batch);
     dom.btnFetchUrl.classList.toggle('hidden', batch);
     dom.inputUrl.rows = Math.min(5, Math.max(1, count));
-    dom.batchStyle.value = state.podcastStyle;
     if (batch) dom.batchHint.textContent = `检测到 ${count} 行，将按顺序加入生成队列。`;
     const busy = state.tasks.some(t => t.status === 'queued' || t.status === 'running');
     dom.btnBatchGenerate.textContent = generateLabel(count, busy);
@@ -1697,7 +1703,8 @@
     state.submittingDraft = true;
     updateGenerateControls();
     try {
-      const settings = { podcastStyle: state.podcastStyle, ...buildCredsPayload(), tts: buildTtsPayload() };
+      const podcastStyle = lines.length > 1 ? dom.batchStyle.value : state.podcastStyle;
+      const settings = { podcastStyle, ...buildCredsPayload(), tts: buildTtsPayload() };
       if (lines.length > 1) {
         const failed = [];
         let full = false;
@@ -5786,11 +5793,9 @@
 
     dom.btnStartGenerate.addEventListener('click', handleStartGenerate);
     dom.btnBatchGenerate.addEventListener('click', handleStartGenerate);
-    dom.batchStyle.addEventListener('change', () => {
-      state.podcastStyle = normalizePodcastStyleClient(dom.batchStyle.value);
-      writeStorage(STORAGE_KEYS.podcastStyle, state.podcastStyle);
-      updatePodcastStyleUI();
-    });
+    const savedBatchStyle = readStorage(STORAGE_KEYS.batchStyle);
+    dom.batchStyle.value = PODCAST_STYLES.includes(savedBatchStyle) ? savedBatchStyle : 'auto';
+    dom.batchStyle.addEventListener('change', () => writeStorage(STORAGE_KEYS.batchStyle, dom.batchStyle.value));
 
     dom.btnRefreshHistory.addEventListener('click', async () => {
       dom.btnRefreshHistory.classList.remove('is-spinning');
