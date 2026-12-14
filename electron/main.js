@@ -1,12 +1,13 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, dialog, screen, shell, session, protocol, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, dialog, screen, shell, session, protocol, ipcMain, safeStorage } = require('electron');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { MIN_WIDTH, MIN_HEIGHT, loadWindowState, saveWindowState } = require('./windowState');
 const { DESKTOP_ORIGIN, classify, guardNavigation, guardPermissions, allowDownload } = require('./navigationGuard');
 const { registerLlmProfileStorage } = require('./llmProfileStorage');
+const { registerWechatImport } = require('./wechatImport');
 const { importLegacyPodcasts } = require('./migration');
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'inkcast', privileges: {
@@ -54,7 +55,7 @@ function runDesktop() {
   const repo = 'https://github.com/Alex-955/Podcast-Generator';
   const mac = process.platform === 'darwin';
   let exitCode = 0;
-  let mainWindow, handle, origin, starting, quitting, importing, copyInProgress;
+  let mainWindow, handle, origin, starting, quitting, importing, copyInProgress, cancelWechatImport;
 
   function focus() {
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -134,6 +135,7 @@ function runDesktop() {
   app.on('window-all-closed', () => { if (!mac) app.quit(); });
   app.on('before-quit', event => {
     event.preventDefault();
+    cancelWechatImport?.();
     quitting ??= Promise.resolve().then(async () => {
       await starting;
       await copyInProgress?.catch(() => {});
@@ -166,6 +168,7 @@ function runDesktop() {
       if (source !== mainWindow?.webContents || !allowDownload(item.getURLChain(), origin)) event.preventDefault();
     });
     registerLlmProfileStorage({ ipcMain, safeStorage, userData, getWindow: () => mainWindow });
+    cancelWechatImport = registerWechatImport({ ipcMain, BrowserWindow, WebContentsView, session, getWindow: () => mainWindow });
     setMenu();
     createWindow();
   }).catch(error => {

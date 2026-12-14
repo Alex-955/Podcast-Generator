@@ -2205,3 +2205,32 @@ test('删除微调任务只清断点与自己的暂存，新旧成品音频和�
   assert.deepEqual(next.getPodcast(id).sentences.map(line => line.text), ['修改过的字幕']);
   assert.ok(fs.readFileSync(path.join(dir, 'full_podcast.mp3')).length > 0);
 });
+
+test('微信投递可用人工导入的正文续跑原任务，检查凭据且无需再抓取', async t => {
+  let calls = 0;
+  const article = { title: '人工确认', content: '离线测试正文' };
+  let generated;
+  const { config, root, manager } = setup(t, {
+    extractor: async () => {
+      calls++;
+      throw Object.assign(new Error('微信提示环境异常'), { code: 'WECHAT_ANTISPAM' });
+    },
+    scriptGenerator: async input => { generated = input; return script; },
+    ttsProvider: await localProvider(t),
+  });
+  const credentials = { apiKey, baseURL: payload.baseURL };
+  const task = manager.createTask({ mode: 'url', url: 'https://mp.weixin.qq.com/s/test', ...credentials },
+    { inboxTaskId: 'wechat-inbox' });
+  const failed = await waitFor(() => manager.getTask(task.id), row => row.status === 'failed');
+  assert.equal(failed.error.code, 'WECHAT_ANTISPAM');
+  const restarted = createTaskManager(config);
+  assert.throws(() => restarted.resumeTask(task.id, { ...credentials, manualWechatImport: true, title: '测试', content: apiKey }), /敏感凭据/);
+  restarted.resumeTask(task.id, { ...credentials, manualWechatImport: true, ...article });
+  const done = await waitFor(() => restarted.getTask(task.id), row => row.status === 'completed');
+  assert.equal(done.id, 'wechat-inbox');
+  assert.equal(calls, 1);
+  assert.equal(generated.content, article.content);
+  assert.equal(generated.title, article.title);
+  assert.equal(done.input.url, 'https://mp.weixin.qq.com/s/test');
+  noLeaks(JSON.parse(fs.readFileSync(path.join(root, 'tasks', task.id + '.json'), 'utf8')), root);
+});

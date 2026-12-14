@@ -3,20 +3,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { atomicWrite } = require('../src/services/atomicWrite');
-const { DESKTOP_ORIGIN } = require('./navigationGuard');
+const { isWorkbenchEvent } = require('./navigationGuard');
 
 function registerLlmProfileStorage({ ipcMain, safeStorage, userData, getWindow }) {
   const file = path.join(userData, 'llm-profiles.enc');
   const limit = 256 * 1024;
 
-  function fromWorkbench(event) {
-    const contents = getWindow()?.webContents;
-    return contents && event.sender === contents && event.senderFrame === contents.mainFrame &&
-      [DESKTOP_ORIGIN + '/', DESKTOP_ORIGIN + '/index.html'].includes(event.senderFrame?.url);
-  }
-
   ipcMain.handle('llm-profiles:read', async event => {
-    if (!fromWorkbench(event)) throw new Error('仅工作台可读取模型设置');
+    if (!isWorkbenchEvent(event, getWindow()?.webContents)) throw new Error('仅工作台可读取模型设置');
     try {
       const stat = fs.lstatSync(file, { throwIfNoEntry: false });
       if (!stat) return null;
@@ -28,7 +22,7 @@ function registerLlmProfileStorage({ ipcMain, safeStorage, userData, getWindow }
   });
 
   ipcMain.handle('llm-profiles:save', async (event, serialized) => {
-    if (!fromWorkbench(event)) throw new Error('仅工作台可保存模型设置');
+    if (!isWorkbenchEvent(event, getWindow()?.webContents)) throw new Error('仅工作台可保存模型设置');
     try {
       if (typeof serialized !== 'string' || Buffer.byteLength(serialized) > limit ||
           !await safeStorage.isAsyncEncryptionAvailable() ||

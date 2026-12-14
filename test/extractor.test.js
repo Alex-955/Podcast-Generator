@@ -19,6 +19,7 @@ const {
 } = require('../src/services/extractor');
 
 const TEST_URL = 'https://article.example.com/post/1';
+const WECHAT_URL = 'https://mp.weixin.qq.com/s/TEST123';
 const LONG_PARA = '这是一段足够长的正文内容，用于通过最短正文长度校验，同时模拟真实文章段落的连续文字。';
 
 function page({ title, body }) {
@@ -76,12 +77,124 @@ test('标题兜底：正文容器内标题 → og:title 之外的 h1；完全无
   assert.strictEqual(r2.title, '未命名文章');
 });
 
-test('微信错误页：识别并报 502 上游错误', async () => {
-  const html = page({ title: '', body: '<div>该内容已被发布者删除</div>' });
+for (const [notice, expectedMessage, code] of [
+  ['当前环境异常，完成验证后即可继续访问。', /环境异常/, 'WECHAT_ANTISPAM'],
+  ['操作频繁', /操作频繁/, 'WECHAT_ANTISPAM'],
+  ['操作过于频繁，请稍后再试', /操作频繁/, 'WECHAT_ANTISPAM'],
+  ['该内容已被发布者删除', /已被发布者删除/],
+  ['此内容因违规无法查看', /因违规无法查看/],
+  ['此内容发送过后无法被查看', /文章已失效/],
+  ['参数错误', /参数不完整/],
+  ['链接已过期', /链接已过期/],
+]) {
+  test(`微信提示「${notice}」只发起一次请求`, async t => {
+    const fetcher = t.mock.fn(async () => ({ data: page({ body: `<div>${notice}</div>` }) }));
+    await assert.rejects(extractArticleFromUrl(WECHAT_URL, { fetcher }), error => {
+      assert.equal(error.statusCode, 502);
+      assert.equal(error.code, code);
+      assert.equal(error.retryable, false);
+      assert.match(error.message, expectedMessage);
+      return true;
+    });
+    assert.equal(fetcher.mock.callCount(), 1);
+  });
+}
+
+test('微信系统提示区独立于页面其它文字', async () => {
+  const data = page({ body: `<h2 class="weui-msg__title">访问环境异常</h2><p>${LONG_PARA.repeat(8)}</p>` });
   await assert.rejects(
-    () => extractArticleFromUrl('https://mp.weixin.qq.com/s/TEST123', { fetcher: fetcherSequence([html]) }),
-    (e) => e.statusCode === 502 && /已被发布者删除/.test(e.message)
+    extractArticleFromUrl(WECHAT_URL, { fetcher: fetcherSequence([data]) }), { code: 'WECHAT_ANTISPAM' }
   );
+  const removed = page({ body: '<article><p>该内容已被发布者删除</p><p>关闭</p></article>' });
+  await assert.rejects(extractArticleFromUrl(WECHAT_URL, { fetcher: fetcherSequence([removed]) }), error =>
+    error.code === undefined && error.retryable === false && error.message.includes('已被发布者删除'));
+});
+
+test('正常微信文章里引用提示、脚本中的错误词不影响提取', async () => {
+  const quote = '本文讨论“环境异常”“操作频繁”和“链接已过期”这几种提示。';
+  const body = `<script>const message = "参数错误";</script><p>${quote}${LONG_PARA.repeat(8)}</p>`;
+  for (const markup of [body, `<div id="js_content">${body}</div>`]) {
+    const result = await extractArticleFromUrl(WECHAT_URL, { fetcher: fetcherSequence([page({ body: markup })]) });
+    assert.ok(result.content.startsWith(quote));
+  }
+  const short = page({ body: `<p>${quote}</p>` });
+  await assert.rejects(extractArticleFromUrl(WECHAT_URL, { fetcher: fetcherSequence([short]) }), { code: 'WECHAT_NO_CONTENT' });
+});
+
+test('按最终主机名识别微信，查询、路径和相似域名不参与判断', async () => {
+  const data = page({ body: `<h2 class="weui-msg__title">环境异常</h2><p>${LONG_PARA.repeat(8)}</p>` });
+  for (const url of [
+    'https://mp.weixin.qq.com.example.org/article',
+    'https://article.example.com/mp.weixin.qq.com?via=mp.weixin.qq.com',
+  ]) {
+    assert.ok((await extractArticleFromUrl(url, { fetcher: fetcherSequence([data]) })).success);
+  }
+  function redirectedFetcher(destination) {
+    return (url, headers, options) => defaultFetcher(url, headers, { ...options, request: async current =>
+      current === destination ? { status: 200, data } : { status: 302, headers: { location: destination } }
+    });
+  }
+  assert.ok((await extractArticleFromUrl(WECHAT_URL, { fetcher: redirectedFetcher(TEST_URL) })).success);
+  await assert.rejects(extractArticleFromUrl(TEST_URL, { fetcher: redirectedFetcher(WECHAT_URL) }), { code: 'WECHAT_ANTISPAM' });
+});
+
+test('服务器拒绝、限流与 Retry-After 均直接停止，微信 HTTP 429 标记为操作频繁', async t => {
+  for (const status of [401, 403, 429, 503]) {
+    const response = {
+      status, headers: status === 503 ? { 'retry-after': '120' } : {},
+      data: page({ body: '<div>环境异常</div>' }),
+    };
+    for (const rejects of [true, false]) {
+      const fetcher = t.mock.fn(async () => {
+        if (rejects) throw Object.assign(new Error('transport error'), { response });
+        return response;
+      });
+      await assert.rejects(extractArticleFromUrl(WECHAT_URL, { fetcher }), error =>
+        error.statusCode === 502 && error.retryable === false && error.code === (status === 429 ? 'WECHAT_ANTISPAM' : undefined) &&
+        error.message.includes(`HTTP ${status}`));
+      assert.equal(fetcher.mock.callCount(), 1);
+    }
+  }
+});
+
+test('HTTP 429 按实际响应主机分类，包括 axios 拒绝的跨域重定向响应', async () => {
+  for (const [start, destination, expectedCode] of [[TEST_URL, WECHAT_URL, 'WECHAT_ANTISPAM'], [WECHAT_URL, TEST_URL, undefined]]) {
+    const requests = [];
+    const fetcher = (url, headers, options) => defaultFetcher(url, headers, { ...options, request: async current => {
+      requests.push(current);
+      if (current === start) return { status: 302, headers: { location: destination } };
+      throw Object.assign(new Error('HTTP 429'), { response: { status: 429 } });
+    } });
+    await assert.rejects(extractArticleFromUrl(start, { fetcher }), error =>
+      error.statusCode === 502 && error.code === expectedCode && error.retryable === false);
+    assert.deepEqual(requests, [start, destination]);
+  }
+});
+
+test('微信文章页收到空正文或过短正文，报 WECHAT_NO_CONTENT 且只抓取一次', async t => {
+  for (const url of [WECHAT_URL, 'https://mp.weixin.qq.com/s?mid=123']) {
+    for (const content of ['', '文章正文很短']) {
+      const fetcher = t.mock.fn(async () => ({ status: 200, data: page({ body: `<div id="js_content">${content}</div>` }) }));
+      await assert.rejects(extractArticleFromUrl(url, { fetcher }), { code: 'WECHAT_NO_CONTENT', statusCode: 502, retryable: false });
+      assert.equal(fetcher.mock.callCount(), 1);
+    }
+  }
+});
+
+test('微信网络故障、受限目标和非文章页面各自报错', async () => {
+  const network = () => { throw new Error('连接中断'); };
+  await assert.rejects(extractArticleFromUrl(WECHAT_URL, { fetcher: network }), error =>
+    error.code === undefined && error.statusCode === 502 && error.message.includes('连接中断'));
+  const redirect = (url, headers, options) => defaultFetcher(url, headers, { ...options, publicOnly: true,
+    request: async () => ({ status: 302, headers: { location: 'http://127.0.0.1/' } }) });
+  await assert.rejects(extractArticleFromUrl(WECHAT_URL, { fetcher: redirect }), error =>
+    error.code === undefined && error.statusCode === 400);
+  await assert.rejects(extractArticleFromUrl('https://mp.weixin.qq.com/', { fetcher: fetcherSequence([page({ body: '' })]) }), error =>
+    error.code === undefined && error.statusCode === 502);
+  await assert.rejects(extractArticleFromUrl('https://mp.weixin.qq.com/', { fetcher: async () => ({ status: 429 }) }), error =>
+    error.code === undefined && error.retryable === false);
+  await assert.rejects(extractArticleFromUrl(WECHAT_URL, { fetcher: async () => ({ status: 200, data: { error: 'unavailable' } }) }), error =>
+    error.code === undefined && error.statusCode === 502);
 });
 
 test('两轮都抓不到足够正文时明确报错并提示粘贴正文', async () => {
