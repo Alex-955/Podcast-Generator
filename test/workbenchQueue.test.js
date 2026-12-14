@@ -1,3 +1,4 @@
+const { articleUrl, extractRedirectedArticle } = require('./helpers/wechatVerification');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { parseUrlLines, classifyQueue, generateLabel } = require('../public/app');
@@ -346,7 +347,7 @@ test('手机删除失败记录后，空闲的桌面队列也会收起', async ()
 });
 
 test('微信解析中断后由用户逐篇导入，确认卡复用正文，便携版保留改贴入口', async () => {
-  const url = 'https://mp.weixin.qq.com/s/offline';
+  const url = articleUrl;
   let imports = 0;
   const desktop = { async importWechatArticle(target) {
     assert.equal(target, url);
@@ -354,7 +355,7 @@ test('微信解析中断后由用户逐篇导入，确认卡复用正文，便�
     return { title: '手动导入标题', content: '用户确认的单篇正文' };
   } };
   const read = route => {
-    if (route === '/api/extract-article') throw Object.assign(new Error('环境异常，可改贴正文'), { code: 'WECHAT_ANTISPAM' });
+    if (route === '/api/extract-article') return extractRedirectedArticle({ url });
   };
   for (const bridge of [undefined, desktop]) {
     const page = await openWorkbench([], () => queued('new', 1), { desktop: bridge, read });

@@ -1,3 +1,4 @@
+const { articleUrl, extractRedirectedArticle } = require('./helpers/wechatVerification');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -43,7 +44,8 @@ test.before(async () => {
       if (!observeProbe) return provider;
       return { ...provider, synthesizeToFile(args) { observeProbe(args); return provider.synthesizeToFile(args); } };
     },
-    extractor(params) {
+    extractor(params, opts) {
+      if (params.url === articleUrl) return extractRedirectedArticle(params, opts);
       if (params.url === 'https://offline.example/fail') {
         throw Object.assign(new Error('抓取错误 Bearer private-value'), { statusCode: 502 });
       }
@@ -173,6 +175,11 @@ test('健康、文章预览、CORS 白名单与上游错误脱敏', async () => 
     const res = await fetch(base + '/api/health', { headers: { Origin: origin } });
     assert.equal(res.headers.get('access-control-allow-origin'), allowed ? origin : null);
   }
+});
+
+test('微信文章跳转验证页，预览接口返回人工导入标记', async () => {
+  const result = await request('extract-article', 502, { url: articleUrl });
+  assert.equal(result.code, 'WECHAT_ANTISPAM');
 });
 
 test('图片提取接口按顺序发送多张图片并返回结构化正文', async () => {

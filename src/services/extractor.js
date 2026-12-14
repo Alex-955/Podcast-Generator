@@ -184,6 +184,17 @@ function isWechatArticle(url) {
   return Boolean(url && /^\/s(?:\/|$)/.test(url.pathname));
 }
 
+const verificationPaths = new Set(['/mp/wappoc_appmsgcaptcha', '/mp/verifycode']);
+function isWechatVerificationUrl(url) {
+  return url?.origin === 'https://mp.weixin.qq.com' && !url.username && !url.password && verificationPaths.has(url.pathname);
+}
+
+function stopAtWechatVerification(rawUrl) {
+  if (isWechatVerificationUrl(URL.parse(rawUrl))) {
+    throw terminalArticleError('微信要求完成安全验证。可以把文章正文粘贴到「直接贴文字」生成播客', 'WECHAT_ANTISPAM');
+  }
+}
+
 function articleHttpError(response, finalUrl, sourceUrl) {
   if (!(response?.status >= 400)) return null;
   const message = `文章服务器返回 HTTP ${response.status}`;
@@ -253,6 +264,7 @@ async function defaultFetcher(url, headers, { request, timeoutMs = FETCH_TIMEOUT
     if (signal?.aborted) throw abortError();
     if (publicOnly) assertPublicArticleTarget(current);
     else assertSafeFetchTarget(current);
+    stopAtWechatVerification(current);
     // B-F4：不使用 axios 的 timeout 选项（连接阶段失败时其内部定时器不会清理，会挟持事件循环）；
     // 每跳自管定时器，finally 清理定时器和外部取消监听。
     const controller = new AbortController();
@@ -314,6 +326,7 @@ async function fetchAndParse(url, userAgent, fetcher, options) {
   const response = await fetcher(url, headers, options);
   if (options.signal?.aborted) throw abortError();
   const finalUrl = response.finalUrl || url;
+  stopAtWechatVerification(finalUrl);
   const httpError = articleHttpError(response, finalUrl, url);
   if (httpError) throw httpError;
 
@@ -476,5 +489,6 @@ module.exports = {
   assertSafeFetchTarget,
   assertPublicArticleTarget,
   defaultFetcher,
+  isWechatVerificationUrl,
   MAX_CONTENT_LENGTH,
 };

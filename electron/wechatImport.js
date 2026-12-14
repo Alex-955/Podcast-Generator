@@ -4,13 +4,13 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { isWorkbenchEvent } = require('./navigationGuard');
+const { isWechatVerificationUrl } = require('../src/services/extractor');
 const { redactSecrets } = require('../src/services/publicModel');
 const { MAX_TITLE_LENGTH, MAX_CONTENT_LENGTH } = require('../src/services/validation');
 
 const toolbar = path.join(__dirname, 'wechatImport.html');
 const toolbarUrl = pathToFileURL(toolbar).href;
 const articleHost = 'mp.weixin.qq.com';
-const verificationPaths = new Set(['/mp/wappoc_appmsgcaptcha', '/mp/verifycode']);
 const captchaHosts = new Set(['t.captcha.qq.com', 'turing.captcha.qcloud.com', 'turing.captcha.gtimg.com']);
 const resourceHosts = new Set([articleHost, ...captchaHosts, 'res.wx.qq.com', 'res2.wx.qq.com',
   'mmbiz.qpic.cn', 'mmbiz.qlogo.cn', 'captcha.gtimg.com']);
@@ -56,7 +56,7 @@ function articleKey(url) {
 function allowRequest(raw, type, requestedKey) {
   const url = secureUrl(raw);
   if (!url) return false;
-  const verification = url.hostname === articleHost && verificationPaths.has(url.pathname);
+  const verification = isWechatVerificationUrl(url);
   if (type === 'mainFrame') return verification || (isArticle(url) && articleKey(url) === requestedKey);
   if (type === 'subFrame') return verification || captchaHosts.has(url.hostname);
   return resourceTypes.has(type) && resourceHosts.has(url.hostname);
