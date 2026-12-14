@@ -431,6 +431,24 @@ async function pairedInbox(port) {
   return (route, method, body) => request(lan.port, route, method, body, headers);
 }
 
+test('电脑忽略后，配对手机仍可删除投递，重读时两端均无残留', async t => {
+  const dirs = scratch(t);
+  const port = await server(t, dirs);
+  const phone = await pairedInbox(port);
+  const { data: item } = await phone('/api/inbox', 'POST', article);
+  const route = '/api/inbox/' + item.id;
+  assert.equal((await request(port, route + '/dismiss', 'POST')).data.status, 'dismissed');
+  const [ignored] = (await phone('/api/inbox')).data.items;
+  assert.equal(ignored.status, 'dismissed');
+  assert.equal(ignored.taskId, null);
+  const removed = await phone(route, 'DELETE');
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.data, { id: item.id, deleted: true });
+  assert.deepEqual((await phone('/api/inbox')).data.items, []);
+  assert.deepEqual((await request(port, '/api/inbox')).data.items, []);
+  assert.deepEqual(createInboxStore(dirs).list().items, []);
+});
+
 async function waitForTask(port, id, status) {
   const deadline = Date.now() + 5000;
   do {

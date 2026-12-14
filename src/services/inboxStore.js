@@ -288,7 +288,7 @@ function createInboxStore({ dataDir, sensitive = [], readTaskSummary = () => nul
 
   function remove(id, manager) {
     const { items, item } = locate(id);
-    if (item.status === 'claimed' || (item.status === 'dismissed' && !item.taskId)) throw conflict();
+    if (item.status === 'claimed') throw conflict();
     const status = manager.getRemovableTaskStatus(expectedTaskId(item));
     if (item.taskId && (status === 'failed' || status === 'cancelled')) return cleanup(items, item, manager);
     save(items.filter(row => row.id !== id));
