@@ -1,13 +1,13 @@
 {
-  "version": "1.1.1",
-  "releaseDate": "2026-12-03",
+  "version": "1.2.2",
+  "releaseDate": "2026-12-14",
   "notes": [
-    "多厂商模型配置按厂商分槽保存，顶栏与设置摘要完整显示当前生效模型名",
-    "合集新建与归类 AI 推荐加固，列表整理更稳定",
-    "优化安卓系统扫一扫兼容与手机端节目原地直接播放",
-    "修复桌面端「复制剧本」与「复制随身听链接」操作"
+    "同一 Wi-Fi 下，手机扫码即可投递链接或正文，无需填写密钥。电脑自动逐篇排队生成，手机可查进度、重试失败任务或清理记录。",
+    "深度主讲按原文长短安排篇幅，阿泽和小晓随机轮换主讲，换话题时停顿更自然。批量导入和手机投递时，AI 可逐篇选风格。",
+    "公众号文章读取失败时，桌面端会尝试用内置浏览器打开。遇到验证可在小窗完成，后续读取可复用验证状态。",
+    "语音设置优先推荐火山引擎豆包语音 V3。背景音乐音量更均衡，音频设备恢复后会自动重试播放底乐。"
   ],
   "downloadPageUrl": "https://podcast.ai955.xyz/#onboarding",
-  "releaseUrl": "https://github.com/Alex-955/Podcast-Generator/releases/tag/v1.1.1",
+  "releaseUrl": "https://github.com/Alex-955/Podcast-Generator/releases/tag/v1.2.2",
   "guideUrl": "https://podcast.ai955.xyz/guide.html"
 }
