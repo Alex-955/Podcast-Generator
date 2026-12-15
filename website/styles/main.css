@@ -3265,3 +3265,16 @@ body.modal-open {
     animation: none !important;
   }
 }
+
+@media (max-width: 480px) {
+  .guide-mock-row .guide-copy-inline { min-width: 0; max-width: 100%; flex-wrap: wrap; }
+  .guide-mock-row .guide-copy-inline code { white-space: normal; overflow-wrap: anywhere; }
+  .sha-box-head { flex-wrap: wrap; }
+}
+
+@media (max-width: 359px) {
+  .topbar-actions [data-config-link="githubRepo"] { display: none; }
+  .hero-b .hero-title { font-size: 8.5vw; }
+  .modal-sheet { padding: 16px; }
+  .modal-sheet .segmented-btn { padding-inline: 9px; }
+}
