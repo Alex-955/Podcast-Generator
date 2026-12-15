@@ -3270,6 +3270,7 @@ body.modal-open {
   .guide-mock-row .guide-copy-inline { min-width: 0; max-width: 100%; flex-wrap: wrap; }
   .guide-mock-row .guide-copy-inline code { white-space: normal; overflow-wrap: anywhere; }
   .sha-box-head { flex-wrap: wrap; }
+  .modal-download-actions .btn { min-width: 0; white-space: normal; text-align: center; }
 }
 
 @media (max-width: 359px) {
