@@ -9,11 +9,13 @@ const v3 = 'doubao-seed-tts-3.0';
 const v2 = 'seed-tts-2.0';
 const audio = () => new Response(new Uint8Array([1, 2]), { headers: { 'Content-Type': 'audio/mpeg' } });
 
-async function settings(volcengine = {}, request = audio) {
+async function settings(volcengine = {}, request = audio, catalog) {
   const storage = new Map([[storageKey, JSON.stringify({ provider: 'volcengine', volcengine })]]);
+  if (volcengine === null) storage.clear();
   const requests = [];
   const players = [];
   const page = browserFixture('index', { storage, fetchData(url, options) {
+    if (url === '/api/tts/providers' && catalog) return catalog;
     if (url !== '/api/tts/preview') return { items: [] };
     requests.push({ ...JSON.parse(options.body), signal: options.signal });
     return request();
@@ -137,4 +139,27 @@ test('未填写复刻音色时禁止扣费，3.0 切回 2.0 保存也不写入�
   const saved = JSON.parse(storage.get(storageKey)).volcengine;
   assert.equal(saved.resourceId, v2);
   assert.equal(saved.apiKey, '');
+});
+
+test('未保存版本时沿用服务端 2.0 及配套音色，本地明确选择优先', async () => {
+  const { getPublicProviderInfo } = require('../src/services/ttsProvider');
+  const volc = { ...getPublicProviderInfo('volcengine'), defaultModel: v2, serverConfigured: true };
+  const catalog = { defaultProvider: 'volcengine', items: [volc] };
+  const page = await settings(null, audio, catalog);
+  assert.equal(page.id('settingVolcResource').value, v2);
+  await page.host.fire('click');
+  assert.equal(page.requests[0].tts.resourceId, v2);
+  assert.equal(page.requests[0].voiceId, 'zh_male_taocheng_uranus_bigtts');
+  const explicit = await settings({ resourceId: v3 }, audio, catalog);
+  assert.equal(explicit.id('settingVolcResource').value, v3);
+});
+
+test('两位主播共用音色时缓存区分问候语，同一角色回放复用缓存', async () => {
+  const page = await settings({ voiceHost: 'S_shared', voiceGuest: 'S_shared' });
+  await page.host.fire('click');
+  await page.guest.fire('click');
+  await page.host.fire('click');
+  assert.deepEqual(page.requests.map(r => r.role), ['阿泽', '小晓']);
+  assert.notEqual(page.players[0].src, page.players[1].src);
+  assert.equal(page.players[0].src, page.players[2].src);
 });

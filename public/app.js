@@ -741,14 +741,19 @@
     if (!['apiKey', 'appIdAccessKey'].includes(base.volcengine.authMode)) {
       base.volcengine.authMode = 'apiKey';
     }
-    const volc = base.volcengine;
+    // 未明确选过版本时，等服务端目录加载后再确定模型和配套音色。
+    if (parsed?.volcengine?.resourceId) normalizeVolcConfig(base.volcengine);
+    else base.volcengine.resourceId = '';
+    return base;
+  }
+
+  function normalizeVolcConfig(volc) {
     const legacy = /^seed-tts-1\.0(?:-|$)/i.test(volc.resourceId);
     if (legacy) volc.resourceId = 'seed-tts-2.0';
     if (volc.resourceId === 'seed-tts-3.0') volc.resourceId = 'doubao-seed-tts-3.0';
     const defaults = getVolcDefaultVoices(volc.resourceId);
     if (legacy || !isVolcVoiceCompatible(volc.resourceId, volc.voiceHost)) volc.voiceHost = defaults.阿泽;
     if (legacy || !isVolcVoiceCompatible(volc.resourceId, volc.voiceGuest)) volc.voiceGuest = defaults.小晓;
-    return base;
   }
 
   function saveTtsConfigToStorage() {
@@ -4471,7 +4476,7 @@
     const voiceId = tts.voiceMapping[role];
     const { voiceMapping, ...scope } = tts;
     // 只保留本次连接配置和音色的摘要，切换账号、端点或语速时重新合成。
-    const key = window.nacl.hash(new TextEncoder().encode(JSON.stringify([scope, voiceId]))).join(',');
+    const key = window.nacl.hash(new TextEncoder().encode(JSON.stringify([scope, role, voiceId]))).join(',');
     const preview = { button, controller: new AbortController() };
     activePreview = preview;
     button.setAttribute('aria-pressed', 'true');
@@ -6600,6 +6605,12 @@
       }
     } catch {
       state.ttsCatalog = FALLBACK_TTS_CATALOG;
+    }
+    const volc = state.ttsConfig.volcengine;
+    if (!volc.resourceId) {
+      const model = getCatalogProvider('volcengine').defaultModel;
+      volc.resourceId = model === 'seed-tts-2.0' ? model : DEFAULT_TTS_CONFIG.volcengine.resourceId;
+      normalizeVolcConfig(volc);
     }
     hydrateTtsControlsFromCatalog();
     updateApiKeyStatus();
