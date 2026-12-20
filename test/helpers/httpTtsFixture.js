@@ -10,7 +10,7 @@ async function httpTtsFixture(t, reply) {
   const server = http.createServer(async (req, res) => {
     const pieces = [];
     for await (const bytes of req) pieces.push(bytes);
-    const request = { headers: req.headers, body: JSON.parse(Buffer.concat(pieces)) };
+    const request = { url: req.url, headers: req.headers, body: JSON.parse(Buffer.concat(pieces)) };
     requests.push(request);
     const resource = req.headers['x-api-resource-id'];
     const speaker = request.body.req_params?.speaker || '';

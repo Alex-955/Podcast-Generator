@@ -403,7 +403,7 @@ function createTaskManager({
       const oldDefaults = provider.defaultVoicesForModel(task.ttsModel);
       inherited = Object.fromEntries(Object.entries(inherited).filter(([role, voice]) => voice !== oldDefaults[role]));
     }
-    const voiceMapping = resolveVoiceMapping(provider, adapterOptions.model, tts.voiceMapping ?? payload.voiceMapping ?? inherited);
+    const voiceMapping = resolveVoiceMapping(provider, adapterOptions.model, tts.voiceMapping ?? payload.voiceMapping ?? inherited, adapterOptions);
     const scopeHash = provider.getScopeHash?.(Object.values(voiceMapping), adapterOptions);
     const accountHash = (provider.requiresAuth || provider.getScopeHash) ? speechAccountHash(adapterOptions) : undefined;
     const settings = { ttsProvider: provider.id, ttsModel: adapterOptions.model, voiceMapping, speechSpeed };

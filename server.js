@@ -29,7 +29,7 @@ const { redactProviderDetail } = require('./src/services/providerHttp');
 
 const { getPublicTtsProviders, resolveDefaultProviderId } = require('./src/services/ttsProvider');
 
-const { testLlmConnection, testTtsConnection } = require('./src/services/connectionTests');
+const { testLlmConnection, testTtsConnection, previewVoice } = require('./src/services/connectionTests');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DEFAULT_PORT = 3456;
@@ -189,7 +189,7 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     }
     res.set('Cache-Control', 'no-store').json({ success: true, data });
   });
-  const cancelOnDisconnect = handler => async (req, res) => {
+  const cancelOnDisconnect = (handler, send = (res, data) => res.json({ success: true, data })) => async (req, res) => {
     if (res.destroyed) return;
     if (shutdown) return unavailable(req, res);
     const controller = new AbortController();
@@ -201,7 +201,7 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
     res.once('close', cancel);
     try {
       const data = await handler(req.body || {}, { ...options, signal: controller.signal }, req);
-      if (!controller.signal.aborted) res.json({ success: true, data });
+      if (!controller.signal.aborted) send(res, data);
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {
@@ -327,6 +327,9 @@ function createApp({ desktopSessionToken, ...options } = {}, ownerToken) {
   app.post('/api/polish-text', cancelOnDisconnect(polishArticleText));
   app.post('/api/recommend-style', cancelOnDisconnect(recommendPodcastStyle));
   app.post('/api/tts/test', cancelOnDisconnect(testTtsConnection));
+  app.post('/api/tts/preview', cancelOnDisconnect(previewVoice, (res, audio) => {
+    res.set('Cache-Control', 'no-store').type('audio/mpeg').send(audio);
+  }));
   app.get('/api/tts/providers', (req, res) => res.json({
     success: true, data: { items: getPublicTtsProviders(), defaultProvider: resolveDefaultProviderId() },
   }));

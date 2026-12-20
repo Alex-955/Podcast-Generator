@@ -1,7 +1,7 @@
 const { EdgeTtsAdapter } = require('./edgeTtsAdapter');
 const { ttsSecrets, redactSecrets } = require('./validation');
 const { minimaxProvider } = require('./minimaxTtsProvider');
-const { volcengineProvider } = require('./volcengineTtsProvider');
+const { volcengineProvider, normalizeVolcengineModel } = require('./volcengineTtsProvider');
 // 默认角色语音配置（微软神经网络语音）
 const DEFAULT_VOICES = {
   阿泽: 'zh-CN-YunxiNeural', // 沉稳、年轻而温暖的男声（云希）
@@ -75,7 +75,7 @@ function resolveDefaultProviderId() {
 function resolveDefaultModel(provider = getTtsProvider(resolveDefaultProviderId())) {
   if (typeof provider === 'string') provider = getTtsProvider(provider);
   if (provider.id === 'minimax') return process.env.MINIMAX_TTS_MODEL?.trim() || provider.model;
-  if (provider.id === 'volcengine') return process.env.VOLCENGINE_TTS_RESOURCE_ID?.trim() || provider.model;
+  if (provider.id === 'volcengine') return normalizeVolcengineModel(process.env.VOLCENGINE_TTS_RESOURCE_ID?.trim() || provider.model);
   return provider.model;
 }
 
