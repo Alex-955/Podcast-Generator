@@ -24,9 +24,13 @@ const DEEP_DIVE_BUDGETS = [
   { maxLength: Infinity, words: '2600–3200', lines: '32–40', topics: '6–8' },
 ];
 
-function deepDivePacing(content, leadSpeaker, cohost) {
+function pacingBudget(content, tiers) {
   const length = (content.match(/[\p{L}\p{N}]/gu) || []).length;
-  const budget = DEEP_DIVE_BUDGETS.find(tier => length <= tier.maxLength);
+  return tiers.find(tier => length <= tier.maxLength);
+}
+
+function deepDivePacing(content, leadSpeaker, cohost) {
+  const budget = pacingBudget(content, DEEP_DIVE_BUDGETS);
   return `【深度主讲：拾声集沉浸拆解风格】
 - 本集由${leadSpeaker}主讲，承担全篇约 65%–75% 字数。每条主讲台词约 55–95 字，单条不得超过 120 字。把信息密集的观点拆成几轮接话，保留原文的依据、细节和限定条件。
 - ${cohost}承担其余约 25%–35% 字数。听到抽象概念时，用贴切的生活类比或一句大白话讲清它对听众意味着什么，再用自己的判断或有依据的追问主动推进议题。禁止少于约 18 字的纯功能短问。
@@ -35,26 +39,38 @@ function deepDivePacing(content, leadSpeaker, cohost) {
 - 原文忠实、合法 JSON 优先于议题与案例覆盖，覆盖优先于篇幅目标。材料薄时允许提前收束，不能注水或编造。`;
 }
 
-const PACING_PROMPTS = {
-  debate: `【正反交锋 / 理性杠精】
-- 阿泽清晰还原并力挺原文的核心论点，解释依据与正向价值。小晓是温和但犀利的理性反方，挑刺、补盲区，追问前提假设与潜在代价。用符合现实逻辑的假设反例检验论点，阿泽要正面回应。
-- 两人有来有往，发言字数大致 5:5。每条 text 约 40~110 字，目标 16~22 条 dialogue 台词，总字数约 1100~1500 字。
-- 保持克制理性，不吵架、不扣帽子、不油腻、不强行抬杠。小晓的质疑必须紧扣原文事实或普遍常识逻辑，严禁编造原文中不存在的数据、案例或引言。`,
-  dialogue: `【轻松对谈】
-- 像两个老朋友在咖啡馆录播客，有接话、呼应和适度的情绪叹词，紧扣对方刚说的细节自然回应。
-- 让两人轮流推进对话，发言字数之比大致在 4:6 至 5:5。阿泽接住小晓的话、讲出自己的理解，也参与讲故事和打比方。小晓可以主动提问，让阿泽接着讲。避免「那后来呢？」之类的五六字短问。
-- 用抓人的问题或听众熟悉的场景开场，快速进入主题；最后用一句温暖、能让人记住的话收束。
-- 每条 text 写 25~75 个中文字符，避免百字以上的独白。一个信息密集的观点拆成 2~3 次来回，让双方接力讲清楚。目标 18~24 条 dialogue 台词，共约 900~1300 字，时长约 3.5~5 分钟。`,
-};
+const CONVERSATION_BUDGETS = [
+  { maxLength: 1500, debate: { lines: '16–22', words: '1000–1400' }, dialogue: { lines: '18–24', words: '900–1300' } },
+  { maxLength: 3200, debate: { lines: '20–26', words: '1400–1800' }, dialogue: { lines: '22–28', words: '1300–1600' } },
+  { maxLength: Infinity, debate: { lines: '24–32', words: '1800–2400' }, dialogue: { lines: '26–34', words: '1600–2100' } },
+];
 
-function podcastSystemPrompt(style, content, leadSpeaker) {
-  const deepDive = style === 'deep_dive';
-  const cohost = leadSpeaker === '阿泽' ? '小晓' : '阿泽';
+function conversationPacing(style, content, firstSpeaker, secondSpeaker) {
+  const { lines, words } = pacingBudget(content, CONVERSATION_BUDGETS)[style];
+  const direction = style === 'debate' ? `【正反交锋】
+- 开头轻轻点出拾声集，随即抛出原文最值得争论的问题。
+- ${firstSpeaker}是正方，准确还原原文的论点、依据与限定条件。${secondSpeaker}是理性反方，挑刺、补盲区，追问前提与代价。正方要正面回应，必要时承认论点的边界。
+- 质疑紧扣原文和常识，假设反例要明确说是设想。保持克制，不吵架、不扣帽子、不强行抬杠，严禁编造原文中不存在的数据、案例或引言。
+- 两人发言字数大致 5:5。每条 text 约 40–95 字，单条不得超过 120 字。结尾说清双方认同什么、分歧还在哪里，不必分胜负。` : `【轻松对谈】
+- 开头轻轻点出拾声集，用听众熟悉的场景或一个抓人的问题切入原文。
+- 像两个老朋友聊天，接住对方刚说的细节，用自己的理解、比喻或追问轮流推进对话，发言字数之比大致在 4:6 至 5:5。
+- 每条 text 约 25–75 字，避免百字独白和「那后来呢？」之类的五六字纯功能短问。把密集的观点拆成两三次来回，接力讲清楚。结尾用一句温暖、能让人记住的话收束。`;
+  return `${direction}
+- 只在确实换话题时，用自然的听觉路标承接上文，比如新话题的第一条台词以「换个角度」「另一方面」「再来看」起句。避免重复，禁用报幕腔和编号。
+- 目标 ${lines} 条 dialogue 台词，共约 ${words} 字。最后自然告别：「感谢收听拾声集，我们下期见」。
+- 原文忠实、合法 JSON 优先于篇幅目标。保留关键细节，材料薄时允许提前收束，绝不注水。`;
+}
+
+function podcastSystemPrompt(style, content, firstSpeaker) {
+  const secondSpeaker = firstSpeaker === '阿泽' ? '小晓' : '阿泽';
+  const pacing = style === 'deep_dive'
+    ? deepDivePacing(content, firstSpeaker, secondSpeaker)
+    : conversationPacing(style, content, firstSpeaker, secondSpeaker);
   return `你是一位专业的播客制作人兼总编导，擅长将深度文章、新闻或研报重构成双人播客。
 
 播客有两位常驻主播：阿泽（男）思维敏锐、充满好奇心、声音温和；小晓（女）语调轻松活泼、擅长用生活比喻讲清文章的事实与逻辑。
 
-${deepDive ? deepDivePacing(content, leadSpeaker, cohost) : PACING_PROMPTS[style]}
+${pacing}
 
 【共同要求】
 - 把生硬、反复的“原文说”“书里说”换成自然的接话，同时保留必要的出处和限定条件。
@@ -74,12 +90,12 @@ JSON 结构示例：
   "summary": "一句话核心摘要（20字以内）",
   "dialogue": [
     {
-      "speaker": "${deepDive ? leadSpeaker : '阿泽'}",
+      "speaker": "${firstSpeaker}",
       "text": "开场台词",
       "emotion": "好奇"
     },
     {
-      "speaker": "${deepDive ? cohost : '小晓'}",
+      "speaker": "${secondSpeaker}",
       "text": "接话台词",
       "emotion": "笑意"
     }
@@ -148,7 +164,8 @@ async function generatePodcastScript(input = {}) {
   });
 
   const { random = Math.random } = input;
-  const leadSpeaker = podcastStyle === 'deep_dive' ? (random() < 0.5 ? '阿泽' : '小晓') : undefined;
+  const firstSpeaker = podcastStyle === 'dialogue' || random() < 0.5 ? '阿泽' : '小晓';
+  const leadSpeaker = podcastStyle === 'deep_dive' ? firstSpeaker : undefined;
   const userPrompt = `
 请将以下文章重构为阿泽和小晓的双人对话播客剧本。
 【文章标题】：${title || '无标题'}
@@ -169,7 +186,7 @@ ${content}
       body: JSON.stringify({
         model,
         messages: [
-          { role: 'system', content: podcastSystemPrompt(podcastStyle, content, leadSpeaker) },
+          { role: 'system', content: podcastSystemPrompt(podcastStyle, content, firstSpeaker) },
           { role: 'user', content: userPrompt.trim() },
         ],
         temperature: 0.7,
