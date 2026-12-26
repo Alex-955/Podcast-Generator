@@ -710,7 +710,7 @@ test('默认可以同时接收 20 篇，第 21 篇被拒绝且没有多余的任
 test('不同任务的续跑配置留在内存，关闭后排队和活动检查点均可恢复且不含凭据', async t => {
   const old = { apiKey: 'opaque-old-llm', baseURL: 'https://old-model.example' };
   const fresh = { apiKey: 'opaque-new-llm', baseURL: 'https://new-model.example' };
-  const voice = { provider: 'volcengine', appId: 'opaque-app-id', accessKey: 'opaque-access-key',
+  const voice = { provider: 'volcengine', model: 'seed-tts-2.0', appId: 'opaque-app-id', accessKey: 'opaque-access-key',
     endpoint: 'https://offline-voice.example/tts' };
   const privateValues = [...Object.values(old), ...Object.values(fresh), voice.appId, voice.accessKey, voice.endpoint];
   const started = Promise.withResolvers();
@@ -1467,14 +1467,14 @@ test('换语音服务后从首句重配，旧句与成品同步清理，沿用�
   assert.deepEqual(fs.readdirSync(dir), ['sentence_000.mp3']);
   fs.writeFileSync(path.join(dir, 'full_podcast.mp3'), makeMp3(1));
   const appId = 'offline-app-value', accessKey = 'offline-access-value';
-  const tts = { provider: 'volcengine', appId, accessKey, endpoint, resourceId: 'seed-tts-1.0-concurr', voiceMapping: { 阿泽: 'S_cloned' } };
+  const tts = { provider: 'volcengine', appId, accessKey, endpoint, resourceId: 'seed-tts-2.0-concurr', voiceMapping: { 阿泽: 'S_cloned' } };
   const resumed = manager.resumeTask(id, { tts });
   assert.deepEqual(fs.readdirSync(dir), []);
   const done = await waitFor(() => manager.getTask(id), x => x.status === 'completed');
   assert.equal(llmCalls, 1);
   assert.equal(done.progress.cachedSegments, 0);
   assert.deepEqual(requests.map(r => r.body.req_params.text), dialogue.map(l => l.text));
-  assert.deepEqual(requests.map(r => r.body.req_params.speaker), ['S_cloned', 'zh_female_cancan_mars_bigtts', 'S_cloned']);
+  assert.deepEqual(requests.map(r => r.body.req_params.speaker), ['S_cloned', 'zh_female_vv_uranus_bigtts', 'S_cloned']);
   assert.ok(requests.every(r => r.headers['x-api-resource-id'] === tts.resourceId && r.headers['x-api-app-id'] === appId));
   const stored = JSON.parse(fs.readFileSync(path.join(config.tasksDir, id + '.json')));
   assert.deepEqual(stored.script, script);
@@ -1711,10 +1711,10 @@ test('豆包已知音色版本错配在创建与续跑时同步拒绝', async t 
   const { manager } = setup(t, { scriptGenerator() { throw new Error('待续跑'); } });
   const { id } = manager.createTask(payload);
   await waitFor(() => manager.getTask(id), task => task.status === 'failed');
-  for (const [model, voice] of [['seed-tts-1.0', 'zh_female_vv_uranus_bigtts'],
+  for (const [model, voice] of [['seed-tts-3.0', 'zh_female_vv_uranus_bigtts'],
     ['seed-tts-2.0', 'zh_male_yangguangqingnian_moon_bigtts'], ['seed-tts-2.0', 'zh_female_cancan_mars_bigtts'],
     ['seed-tts-2.0', 'zh_male_xudong_conversation_wvae_bigtts'], ['seed-tts-2.0-concurr', 'zh_male_xudong_conversation_wvae_bigtts'],
-    ['seed-tts-1.0-concurr', 'zh_female_vv_uranus_bigtts']]) {
+    ['seed-tts-2.0', 'multi_female_vv_v3_uranus_bigtts']]) {
     const tts = { provider: 'volcengine', apiKey: 'voice-secret', model, voiceMapping: { 小晓: voice } };
     assert.throws(() => manager.createTask({ ...payload, tts }), { statusCode: 400 });
     assert.throws(() => manager.resumeTask(id, { ...payload, tts }), { statusCode: 400 });

@@ -683,7 +683,7 @@
                 <span class="form-label">语音合成服务商</span>
                 <div class="provider-switcher" role="radiogroup" aria-label="语音合成服务商">
                   <button type="button" class="provider-option" data-tts-provider="volcengine" role="radio" aria-checked="false">
-                    <span class="provider-name">火山 · 豆包 V3</span>
+                    <span class="provider-name">火山 · 豆包</span>
                     <span class="provider-tag">拟真耐听首选</span>
                   </button>
                   <button type="button" class="provider-option is-active" data-tts-provider="minimax" role="radio" aria-checked="true">
@@ -715,11 +715,17 @@
 
                 <div class="field-row-2">
                   <div class="form-field">
-                    <label for="settingMinimaxVoiceHost" class="form-label">阿泽（主持音色）</label>
+                    <div class="label-with-toggle">
+                      <label for="settingMinimaxVoiceHost" class="form-label">阿泽（主持音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="阿泽" aria-label="试听阿泽音色">▶ 试听</button>
+                    </div>
                     <select id="settingMinimaxVoiceHost" class="field-select"></select>
                   </div>
                   <div class="form-field">
-                    <label for="settingMinimaxVoiceGuest" class="form-label">小晓（嘉宾音色）</label>
+                    <div class="label-with-toggle">
+                      <label for="settingMinimaxVoiceGuest" class="form-label">小晓（嘉宾音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="小晓" aria-label="试听小晓音色">▶ 试听</button>
+                    </div>
                     <select id="settingMinimaxVoiceGuest" class="field-select"></select>
                   </div>
                 </div>
@@ -773,16 +779,25 @@
                 <div class="form-field">
                   <label for="settingVolcResource" class="form-label">语音资源版本（Resource ID）</label>
                   <select id="settingVolcResource" class="field-select"></select>
+                  <p class="form-help">豆包 API Key 仅本次会话有效。3.0 只支持新版 API Key，使用 AppID + Access Key 请选择 2.0。</p>
                 </div>
 
                 <div class="field-row-2">
                   <div class="form-field">
-                    <label for="settingVolcVoiceHost" class="form-label">阿泽（主持音色）</label>
+                    <div class="label-with-toggle">
+                      <label for="settingVolcVoiceHost" class="form-label">阿泽（主持音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="阿泽" aria-label="试听阿泽音色">▶ 试听</button>
+                    </div>
                     <select id="settingVolcVoiceHost" class="field-select"></select>
+                    <input type="text" id="settingVolcVoiceHostCustom" class="field-input hidden" aria-label="阿泽自定义音色 ID" placeholder="输入复刻音色 ID（S_…）" spellcheck="false" autocomplete="off">
                   </div>
                   <div class="form-field">
-                    <label for="settingVolcVoiceGuest" class="form-label">小晓（嘉宾音色）</label>
+                    <div class="label-with-toggle">
+                      <label for="settingVolcVoiceGuest" class="form-label">小晓（嘉宾音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="小晓" aria-label="试听小晓音色">▶ 试听</button>
+                    </div>
                     <select id="settingVolcVoiceGuest" class="field-select"></select>
+                    <input type="text" id="settingVolcVoiceGuestCustom" class="field-input hidden" aria-label="小晓自定义音色 ID" placeholder="输入复刻音色 ID（S_…）" spellcheck="false" autocomplete="off">
                   </div>
                 </div>
 
@@ -790,8 +805,8 @@
                   <summary>高级选项 · 自定义接口地址（可选）</summary>
                   <div class="form-field advanced-field">
                     <label for="settingVolcEndpoint" class="form-label">火山引擎 Endpoint</label>
-                    <input type="url" id="settingVolcEndpoint" class="field-input" placeholder="https://openspeech.bytedance.com/api/v3/tts/unidirectional" spellcheck="false">
-                    <p class="form-help">填写自定义地址时须同时填写上方火山凭据；2.0 与 1.0 音色会自动按资源版本筛选匹配。</p>
+                    <input type="url" id="settingVolcEndpoint" class="field-input" placeholder="留空使用当前版本的官方接口" spellcheck="false">
+                    <p class="form-help">留空使用当前版本的官方接口。自定义地址须同时填写对应凭据。</p>
                   </div>
                 </details>
               </div>
@@ -800,11 +815,17 @@
               <div id="ttsFieldsEdge" class="tts-provider-fields hidden">
                 <div class="field-row-2">
                   <div class="form-field">
-                    <label for="settingEdgeVoiceHost" class="form-label">阿泽（主持音色）</label>
+                    <div class="label-with-toggle">
+                      <label for="settingEdgeVoiceHost" class="form-label">阿泽（主持音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="阿泽" aria-label="试听阿泽音色">▶ 试听</button>
+                    </div>
                     <select id="settingEdgeVoiceHost" class="field-select"></select>
                   </div>
                   <div class="form-field">
-                    <label for="settingEdgeVoiceGuest" class="form-label">小晓（嘉宾音色）</label>
+                    <div class="label-with-toggle">
+                      <label for="settingEdgeVoiceGuest" class="form-label">小晓（嘉宾音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="小晓" aria-label="试听小晓音色">▶ 试听</button>
+                    </div>
                     <select id="settingEdgeVoiceGuest" class="field-select"></select>
                   </div>
                 </div>

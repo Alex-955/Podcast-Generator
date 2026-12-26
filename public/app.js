@@ -151,13 +151,18 @@
       },
       {
         id: 'volcengine',
-        name: '火山引擎（豆包语音 V3）',
+        name: '火山引擎（豆包语音 3.0）',
         requiresAuth: true,
         authModes: ['apiKey', 'appIdAccessKey'],
-        availableModels: ['seed-tts-2.0', 'seed-tts-1.0'],
-        defaultModel: 'seed-tts-2.0',
-        defaultVoices: { 阿泽: 'zh_male_taocheng_uranus_bigtts', 小晓: 'zh_female_vv_uranus_bigtts' },
+        availableModels: ['doubao-seed-tts-3.0', 'seed-tts-2.0'],
+        defaultModel: 'doubao-seed-tts-3.0',
+        defaultVoices: getVolcDefaultVoices('doubao-seed-tts-3.0'),
         availableVoices: [
+          { id: 'multi_male_taocheng_v3_uranus_bigtts', name: '小天 3.0（明快青年男声·阿泽推荐）', gender: 'male' },
+          { id: 'multi_male_m191_v3_uranus_bigtts', name: '云舟 3.0（沉稳播客男声）', gender: 'male' },
+          { id: 'multi_female_vv_v3_uranus_bigtts', name: 'Vivi 3.0（灵动自然女声·小晓推荐）', gender: 'female' },
+          { id: 'multi_female_xiaohe_v3_uranus_bigtts', name: '小何 3.0（亲和对话女声）', gender: 'female' },
+          { id: 'multi_female_tuanzi_v3_uranus_bigtts', name: '团子 3.0（清甜自然女声）', gender: 'female' },
           { id: 'zh_male_taocheng_uranus_bigtts', name: '小天 2.0（明快青年男声·阿泽推荐）', gender: 'male' },
           { id: 'zh_male_m191_uranus_bigtts', name: '云舟 2.0（沉稳播客男声）', gender: 'male' },
           { id: 'zh_male_liufei_uranus_bigtts', name: '刘飞 2.0（对话磁性男声）', gender: 'male' },
@@ -165,8 +170,6 @@
           { id: 'zh_female_xiaohe_uranus_bigtts', name: '小何 2.0（亲和对话女声）', gender: 'female' },
           { id: 'zh_female_cancan_uranus_bigtts', name: '知性灿灿 2.0（清亮拆解女声）', gender: 'female' },
           { id: 'zh_female_shuangkuaisisi_uranus_bigtts', name: '爽快思思 2.0（干脆爽朗女声）', gender: 'female' },
-          { id: 'zh_male_yangguangqingnian_moon_bigtts', name: '阳光青年 1.0', gender: 'male' },
-          { id: 'zh_female_cancan_mars_bigtts', name: '灿灿 1.0', gender: 'female' },
         ],
         serverConfigured: false,
       },
@@ -221,14 +224,14 @@
     'speech-2.8-hd': 'speech-2.8-hd（新一代高清）',
     'speech-02-turbo': 'speech-02-turbo（高速经典）',
     'speech-02-hd': 'speech-02-hd（经典高清·费率较高）',
-    'seed-tts-2.0': 'seed-tts-2.0（豆包语音大模型 2.0 · 推荐）',
-    'seed-tts-1.0': 'seed-tts-1.0（豆包经典版 1.0）',
+    'doubao-seed-tts-3.0': '豆包语音 3.0（推荐）',
+    'seed-tts-2.0': '豆包语音 2.0',
   };
 
   const TTS_GUIDES = {
     minimax: '默认采用新一代 speech-2.8-turbo（比 02-hd 省约 43% 费用），内置句间节流防 1002 限流。前往 platform.minimaxi.com 创建 API Key 即可使用。',
-    volcengine: '长篇收听首选豆包语音 V3。试试小天和 Vivi 的双人搭配，语气自然，适合连续收听。在 console.volcengine.com/speech/app 开通「大模型语音合成」后获取 API Key。',
-    edge: '免费试听，无需语音密钥。遇到限流，或希望长篇对话更自然，可以选择火山引擎（豆包语音 V3）。',
+    volcengine: '长篇收听首选豆包语音 3.0。试试小天和 Vivi 的双人搭配，语气自然，适合连续收听。在 console.volcengine.com/speech/app 开通「大模型语音合成」后获取 API Key。',
+    edge: '免费试听，无需语音密钥。遇到限流，或希望长篇对话更自然，可以选择火山引擎（豆包语音 3.0）。',
   };
 
   const DEFAULT_TTS_CONFIG = {
@@ -246,10 +249,10 @@
       apiKey: '',
       appId: '',
       accessKey: '',
-      resourceId: 'seed-tts-2.0',
+      resourceId: 'doubao-seed-tts-3.0',
       endpoint: '',
-      voiceHost: 'zh_male_taocheng_uranus_bigtts',
-      voiceGuest: 'zh_female_vv_uranus_bigtts',
+      voiceHost: 'multi_male_taocheng_v3_uranus_bigtts',
+      voiceGuest: 'multi_female_vv_v3_uranus_bigtts',
     },
     edge: {
       voiceHost: 'zh-CN-YunxiNeural',
@@ -464,7 +467,9 @@
     btnToggleVolcAccessKey: document.getElementById('btnToggleVolcAccessKey'),
     volcServerHint: document.getElementById('volcServerHint'),
     settingVolcResource: document.getElementById('settingVolcResource'),
+    settingVolcVoiceHostCustom: document.getElementById('settingVolcVoiceHostCustom'),
     settingVolcVoiceHost: document.getElementById('settingVolcVoiceHost'),
+    settingVolcVoiceGuestCustom: document.getElementById('settingVolcVoiceGuestCustom'),
     settingVolcVoiceGuest: document.getElementById('settingVolcVoiceGuest'),
     settingVolcEndpoint: document.getElementById('settingVolcEndpoint'),
 
@@ -736,11 +741,25 @@
     if (!['apiKey', 'appIdAccessKey'].includes(base.volcengine.authMode)) {
       base.volcengine.authMode = 'apiKey';
     }
+    // 未明确选过版本时，等服务端目录加载后再确定模型和配套音色。
+    if (parsed?.volcengine?.resourceId) normalizeVolcConfig(base.volcengine);
+    else base.volcengine.resourceId = '';
     return base;
   }
 
+  function normalizeVolcConfig(volc) {
+    const legacy = /^seed-tts-1\.0(?:-|$)/i.test(volc.resourceId);
+    if (legacy) volc.resourceId = 'seed-tts-2.0';
+    if (volc.resourceId === 'seed-tts-3.0') volc.resourceId = 'doubao-seed-tts-3.0';
+    const defaults = getVolcDefaultVoices(volc.resourceId);
+    if (legacy || !isVolcVoiceCompatible(volc.resourceId, volc.voiceHost)) volc.voiceHost = defaults.阿泽;
+    if (legacy || !isVolcVoiceCompatible(volc.resourceId, volc.voiceGuest)) volc.voiceGuest = defaults.小晓;
+  }
+
   function saveTtsConfigToStorage() {
-    writeStorage(STORAGE_KEYS.ttsConfig, JSON.stringify(state.ttsConfig));
+    const { volcengine, ...rest } = state.ttsConfig;
+    // 两个版本共用输入框，切换回 2.0 也不能持久化此前填入的 3.0 密钥。
+    writeStorage(STORAGE_KEYS.ttsConfig, JSON.stringify({ ...rest, volcengine: { ...volcengine, apiKey: '' } }));
   }
 
   function resolveEffectiveTtsProviderId() {
@@ -3769,24 +3788,16 @@
   }
 
   function isVolcVoiceCompatible(resourceId, voiceId) {
-    if (!voiceId) return true;
-    if (/^seed-tts-1\.0/i.test(resourceId || '')) {
-      return !voiceId.endsWith('_uranus_bigtts');
-    }
-    return !/_(?:moon|mars|wvae)_bigtts$/i.test(voiceId);
+    if (typeof voiceId !== 'string' || !voiceId) return false;
+    if (voiceId.startsWith('S_')) return true;
+    return !/_(?:moon|mars|wvae)_bigtts$/i.test(voiceId) &&
+      voiceId.includes('_v3_') === (resourceId === 'doubao-seed-tts-3.0');
   }
 
   function getVolcDefaultVoices(resourceId) {
-    if (/^seed-tts-1\.0/i.test(resourceId || '')) {
-      return {
-        阿泽: 'zh_male_yangguangqingnian_moon_bigtts',
-        小晓: 'zh_female_cancan_mars_bigtts',
-      };
-    }
-    return {
-      阿泽: 'zh_male_taocheng_uranus_bigtts',
-      小晓: 'zh_female_vv_uranus_bigtts',
-    };
+    return resourceId === 'doubao-seed-tts-3.0'
+      ? { 阿泽: 'multi_male_taocheng_v3_uranus_bigtts', 小晓: 'multi_female_vv_v3_uranus_bigtts' }
+      : { 阿泽: 'zh_male_taocheng_uranus_bigtts', 小晓: 'zh_female_vv_uranus_bigtts' };
   }
 
   const VERSIONED_BASE_PATH = /\/v\d+(?:alpha|beta)?(?:\/openai)?$/i;
@@ -4160,7 +4171,7 @@
 
   function populateSelect(selectEl, options, selectedValue, fallbackValue) {
     if (!selectEl) return '';
-    selectEl.textContent = '';
+    selectEl.replaceChildren();
     options.forEach((opt) => {
       const el = document.createElement('option');
       el.value = opt.value;
@@ -4199,14 +4210,23 @@
     const allVoices = provider?.availableVoices || [];
     const compatible = allVoices.filter((v) => isVolcVoiceCompatible(resourceId, v.id));
     const defaults = getVolcDefaultVoices(resourceId);
+    compatible.push({ id: 'custom', name: '自定义复刻音色…' });
     renderVoiceSelects(
       compatible,
       dom.settingVolcVoiceHost,
       dom.settingVolcVoiceGuest,
-      preferredHost,
-      preferredGuest,
+      preferredHost?.startsWith('S_') ? 'custom' : preferredHost,
+      preferredGuest?.startsWith('S_') ? 'custom' : preferredGuest,
       defaults
     );
+    dom.settingVolcVoiceHostCustom.value = preferredHost?.startsWith('S_') ? preferredHost : '';
+    dom.settingVolcVoiceGuestCustom.value = preferredGuest?.startsWith('S_') ? preferredGuest : '';
+    updateCustomVoiceFields();
+  }
+
+  function updateCustomVoiceFields() {
+    dom.settingVolcVoiceHostCustom.classList.toggle('hidden', dom.settingVolcVoiceHost.value !== 'custom');
+    dom.settingVolcVoiceGuestCustom.classList.toggle('hidden', dom.settingVolcVoiceGuest.value !== 'custom');
   }
 
   function hydrateTtsControlsFromCatalog() {
@@ -4264,6 +4284,7 @@
   }
 
   function selectTtsProviderInModal(providerId) {
+    stopVoicePreview();
     state.modalTtsProvider = ['minimax', 'volcengine', 'edge'].includes(providerId) ? providerId : 'edge';
     dom.ttsProviderButtons.forEach((btn) => {
       const active = btn.dataset.ttsProvider === state.modalTtsProvider;
@@ -4280,6 +4301,7 @@
   }
 
   function selectTtsSpeedInModal(speed) {
+    stopVoicePreview();
     state.modalTtsSpeed = speed === 'standard' ? 'standard' : 'relaxed';
     dom.ttsSpeedButtons?.forEach((btn) => {
       const active = btn.dataset.ttsSpeed === state.modalTtsSpeed;
@@ -4289,6 +4311,7 @@
   }
 
   function selectVolcAuthModeInModal(mode) {
+    stopVoicePreview();
     state.modalVolcAuthMode = mode === 'appIdAccessKey' ? 'appIdAccessKey' : 'apiKey';
     dom.volcAuthButtons.forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.volcAuth === state.modalVolcAuthMode);
@@ -4317,6 +4340,7 @@
 
   function switchSettingsTab(tab, { immediateIndicator = false } = {}) {
     state.settingsTab = tab === 'tts' ? 'tts' : 'llm';
+    if (state.settingsTab !== 'tts') stopVoicePreview();
     const isTts = state.settingsTab === 'tts';
 
     dom.settingsTabLlm.classList.toggle('is-active', !isTts);
@@ -4371,8 +4395,8 @@
         accessKey: dom.settingVolcAccessKey.value.trim(),
         resourceId,
         endpoint: dom.settingVolcEndpoint.value.trim(),
-        voiceHost: dom.settingVolcVoiceHost.value || defaultsVolc.阿泽,
-        voiceGuest: dom.settingVolcVoiceGuest.value || defaultsVolc.小晓,
+        voiceHost: dom.settingVolcVoiceHost.value === 'custom' ? dom.settingVolcVoiceHostCustom.value.trim() : dom.settingVolcVoiceHost.value || defaultsVolc.阿泽,
+        voiceGuest: dom.settingVolcVoiceGuest.value === 'custom' ? dom.settingVolcVoiceGuestCustom.value.trim() : dom.settingVolcVoiceGuest.value || defaultsVolc.小晓,
       },
       edge: {
         voiceHost: dom.settingEdgeVoiceHost.value || defaultsEdge.voiceHost,
@@ -4411,11 +4435,109 @@
     }
   }
 
+  const voicePreviews = new Map();
+  let activePreview = null;
+  let previewContext;
+
+  function stopVoicePreview() {
+    if (!activePreview) return;
+    const { button, controller, player, source } = activePreview;
+    activePreview = null;
+    controller.abort();
+    player?.pause();
+    source?.stop();
+    button.textContent = '▶ 试听';
+    button.setAttribute('aria-pressed', 'false');
+  }
+
+  function validateCustomVoices(config) {
+    if (config.provider !== 'volcengine') return true;
+    for (const part of ['Host', 'Guest']) {
+      const field = dom['settingVolcVoice' + part];
+      if (field.value === 'custom' && !/^S_\S+$/.test(config.volcengine['voice' + part])) {
+        switchSettingsTab('tts');
+        setTestStatus(dom.ttsTestStatus, 'error', '请输入以 S_ 开头的复刻音色 ID');
+        dom['settingVolcVoice' + part + 'Custom'].focus();
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function previewVoice(button) {
+    const toggleOff = activePreview?.button === button;
+    stopVoicePreview();
+    if (toggleOff) return;
+
+    const role = button.dataset.previewRole;
+    const config = readTtsFormSnapshot();
+    if (!validateCustomVoices(config)) return;
+    const tts = buildTtsPayload(config, config.provider);
+    const voiceId = tts.voiceMapping[role];
+    const { voiceMapping, ...scope } = tts;
+    // 只保留本次连接配置和音色的摘要，切换账号、端点或语速时重新合成。
+    const key = window.nacl.hash(new TextEncoder().encode(JSON.stringify([scope, role, voiceId]))).join(',');
+    const preview = { button, controller: new AbortController() };
+    activePreview = preview;
+    button.setAttribute('aria-pressed', 'true');
+    button.textContent = '取消';
+    setTestStatus(dom.ttsTestStatus, '', '');
+    const finish = () => {
+      if (activePreview === preview) stopVoicePreview();
+    };
+    try {
+      // Electron CSP 限制媒体只读同源资源，直接解码内存中的 MP3。
+      if (window.inkcastDesktop?.isDesktop) {
+        previewContext ??= new window.AudioContext();
+        await previewContext.resume();
+        if (activePreview !== preview) return;
+      }
+      let clip = voicePreviews.get(key);
+      if (!clip) {
+        const res = await fetch('/api/tts/preview', {
+          method: 'POST', signal: preview.controller.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tts, role, voiceId }),
+        });
+        if (!res.ok) {
+          const error = await res.json().catch(() => null);
+          if (activePreview === preview) setTestStatus(dom.ttsTestStatus, 'error', error?.error || '试听失败，请检查语音配置');
+          finish();
+          return;
+        }
+        const blob = await res.blob();
+        if (activePreview !== preview) return;
+        clip = previewContext ? await previewContext.decodeAudioData(await blob.arrayBuffer()) : URL.createObjectURL(blob);
+        if (activePreview !== preview) return;
+        voicePreviews.set(key, clip);
+      }
+      button.textContent = '■ 停止';
+      if (previewContext) {
+        const source = previewContext.createBufferSource();
+        source.buffer = clip;
+        source.connect(previewContext.destination);
+        source.onended = finish;
+        source.start();
+        preview.source = source;
+      } else {
+        const player = document.createElement('audio');
+        preview.player = player;
+        player.src = clip;
+        player.onended = finish;
+        await player.play();
+      }
+    } catch {
+      if (activePreview === preview) setTestStatus(dom.ttsTestStatus, 'error', '试听失败，请检查网络、语音配置或播放权限');
+      finish();
+    }
+  }
+
   async function handleTestTtsConnection() {
     dom.btnTestTts.disabled = true;
     setTestStatus(dom.ttsTestStatus, 'loading', '正在测试语音合成…');
     try {
       const snapshot = readTtsFormSnapshot();
+      if (!validateCustomVoices(snapshot)) return;
       const data = await apiJson('/api/tts/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4634,6 +4756,7 @@
 
   function closeSettingsModal() {
     if (state.savingSettings) return;
+    stopVoicePreview();
     invalidateModelRequests();
     state.llmDrafts.clear();
     dom.settingsModal.classList.add('hidden');
@@ -4674,6 +4797,7 @@
       return;
     }
     const tts = readTtsFormSnapshot();
+    if (!validateCustomVoices(tts)) return;
 
     rememberLlmDraft();
     const profiles = new Map(state.llmDrafts);
@@ -6135,6 +6259,11 @@
       }
     });
     window.addEventListener('pagehide', (e) => {
+      stopVoicePreview();
+      for (const clip of voicePreviews.values()) {
+        if (typeof clip === 'string') URL.revokeObjectURL(clip);
+      }
+      voicePreviews.clear();
       cancelWechatPreview();
       window.clearTimeout(state.inbox.timer);
       stopPolling();
@@ -6445,12 +6574,15 @@
     dom.volcAuthButtons.forEach((btn) => {
       btn.addEventListener('click', () => selectVolcAuthModeInModal(btn.dataset.volcAuth));
     });
+    dom.settingsPanelTts.addEventListener('input', stopVoicePreview);
+    dom.settingsPanelTts.addEventListener('change', stopVoicePreview);
+    dom.settingVolcVoiceHost.addEventListener('change', updateCustomVoiceFields);
+    dom.settingVolcVoiceGuest.addEventListener('change', updateCustomVoiceFields);
+    document.querySelectorAll('[data-preview-role]').forEach(button => {
+      button.addEventListener('click', () => previewVoice(button));
+    });
     dom.settingVolcResource.addEventListener('change', () => {
-      renderVolcVoicesForResource(
-        dom.settingVolcResource.value,
-        dom.settingVolcVoiceHost.value,
-        dom.settingVolcVoiceGuest.value
-      );
+      renderVolcVoicesForResource(dom.settingVolcResource.value);
       setTestStatus(dom.ttsTestStatus, '', '');
     });
     dom.btnTestTts.addEventListener('click', handleTestTtsConnection);
@@ -6473,6 +6605,12 @@
       }
     } catch {
       state.ttsCatalog = FALLBACK_TTS_CATALOG;
+    }
+    const volc = state.ttsConfig.volcengine;
+    if (!volc.resourceId) {
+      const model = getCatalogProvider('volcengine').defaultModel;
+      volc.resourceId = model === 'seed-tts-2.0' ? model : DEFAULT_TTS_CONFIG.volcengine.resourceId;
+      normalizeVolcConfig(volc);
     }
     hydrateTtsControlsFromCatalog();
     updateApiKeyStatus();

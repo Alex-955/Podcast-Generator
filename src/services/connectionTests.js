@@ -4,7 +4,7 @@ const os = require('node:os');
 const { InputError, ttsSecrets } = require('./validation');
 const { checkPublicModel, getCredentials, llmSecrets, validateLlmSettings } = require('./llmCredentials');
 const { getTtsCredentials, resolveVoiceMapping } = require('./ttsCredentials');
-const { getTtsProvider, resolveDefaultProviderId } = require('./ttsProvider');
+const { getTtsProvider, resolveDefaultProviderId, resolveSpeechRate } = require('./ttsProvider');
 const { ProviderError, chatStatusError, redactProviderDetail, requestProvider, readJson, upstreamError } = require('./providerHttp');
 const { analyzeMp3 } = require('./mp3Utils');
 
@@ -57,7 +57,16 @@ async function testLlmConnection(payload, { llmRequest = requestProvider, lookup
   }
 }
 
-async function testTtsConnection(payload, { getTtsProviderById = getTtsProvider, signal } = {}) {
+function testTtsConnection(payload, options) {
+  return runTtsProbe(payload, options);
+}
+
+function previewVoice(payload, options) {
+  if (!['阿泽', '小晓'].includes(payload.role)) throw new InputError('请选择阿泽或小晓试听');
+  return runTtsProbe(payload, options, payload.role);
+}
+
+async function runTtsProbe(payload, { getTtsProviderById = getTtsProvider, signal } = {}, role) {
   const tts = payload.tts || {};
   if (typeof tts !== 'object' || Array.isArray(tts)) throw new InputError('语音配置格式无效');
   let provider;
@@ -67,9 +76,10 @@ async function testTtsConnection(payload, { getTtsProviderById = getTtsProvider,
   const credentials = getTtsCredentials(provider, tts);
   const model = credentials.model;
   checkPublicModel(model, [...llmSecrets(tts, credentials), ...ttsSecrets({ ...tts, ...credentials })]);
-  const voices = resolveVoiceMapping(provider, model, tts.voiceMapping);
+  const mapping = role && payload.voiceId !== undefined ? { [role]: payload.voiceId } : tts.voiceMapping;
+  const voices = resolveVoiceMapping(provider, model, mapping, credentials);
   const result = { ok: true, provider: provider.id, model };
-  if (provider.id === 'edge') return { ...result, latencyMs: 0, duration: 0, message: 'Edge 免密钥，未发起在线合成测试' };
+  if (!role && provider.id === 'edge') return { ...result, latencyMs: 0, duration: 0, message: 'Edge 免密钥，未发起在线合成测试' };
   let dir;
   const started = Date.now();
   const controller = new AbortController();
@@ -81,12 +91,23 @@ async function testTtsConnection(payload, { getTtsProviderById = getTtsProvider,
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'podcast-probe-'));
     controller.signal.throwIfAborted();
     const outputPath = path.join(dir, 'probe.mp3');
-    await provider.synthesizeToFile({ text: '你好', voice: voices.阿泽, outputPath, signal: controller.signal, adapterOptions: credentials });
+    const text = role ? `你好，我是${role}，欢迎收听拾声集。` : '你好';
+    await provider.synthesizeToFile({
+      text, voice: voices[role || '阿泽'], outputPath, signal: controller.signal, adapterOptions: credentials,
+      rate: resolveSpeechRate(provider.id, role && tts.speechSpeed),
+    });
     controller.signal.throwIfAborted();
-    const analysis = analyzeMp3(await fs.readFile(outputPath));
+    const audio = await fs.readFile(outputPath);
+    const analysis = analyzeMp3(audio);
     if (!analysis.ok) throw upstreamError('语音接口返回了无效音频');
+    if (role) return audio;
     return { ...result, latencyMs: Date.now() - started, duration: analysis.durationSeconds, message: '连接成功，语音合成可用' };
   } catch (error) {
+    if (role) {
+      if (controller.signal.aborted) throw upstreamError('音色试听超时，请稍后重试');
+      if (error.rateLimited) throw upstreamError('试听请求过于频繁，请稍后重试');
+      throw upstreamError('音色试听失败，请检查语音配置和音色权限');
+    }
     if (error instanceof InputError || error instanceof ProviderError) throw error;
     throw upstreamError(controller.signal.aborted ? '语音接口连接超时' : '语音接口连接失败');
   } finally {
@@ -96,4 +117,4 @@ async function testTtsConnection(payload, { getTtsProviderById = getTtsProvider,
   }
 }
 
-module.exports = { testLlmConnection, testTtsConnection };
+module.exports = { testLlmConnection, testTtsConnection, previewVoice };

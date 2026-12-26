@@ -3224,6 +3224,23 @@ button {
   color: var(--accent);
 }
 
+.voice-preview {
+  padding: 4px 9px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voice-preview:hover,
+.voice-preview[aria-pressed="true"] {
+  background: var(--accent);
+  color: white;
+}
+
 /* 火山鉴权方式切换 */
 .label-with-toggle {
   display: flex;

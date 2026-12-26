@@ -5,28 +5,63 @@ const { TtsCancelledError } = require('./edgeTtsAdapter');
 const { boundedChunks, upstreamError } = require('./providerHttp');
 const { synthesizeHttp } = require('./httpTts');
 
-const DEFAULT_VOLCENGINE_ENDPOINT = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
-const DEFAULT_VOLCENGINE_RESOURCE_ID = 'seed-tts-2.0';
+const DEFAULT_VOLCENGINE_ENDPOINT = 'https://voice.cn-beijing.volces.com/api/v3/text-to-speech';
+const DEFAULT_VOLCENGINE_RESOURCE_ID = 'doubao-seed-tts-3.0';
+const V2_ENDPOINT = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
+const V2_MODEL = 'seed-tts-2.0';
+const V3_KEY_REQUIRED = '豆包语音 3.0 需使用新版 API Key，请改填 API Key 或切换为 2.0';
 const TONE_RULE_VERSION = 'tone-v2';
-const DEFAULT_VOLCENGINE_VOICES = { 阿泽: 'zh_male_taocheng_uranus_bigtts', 小晓: 'zh_female_vv_uranus_bigtts' };
-const V1_VOICES = { 阿泽: 'zh_male_yangguangqingnian_moon_bigtts', 小晓: 'zh_female_cancan_mars_bigtts' };
-const V1_RESOURCE = /^seed-tts-1\.0/i;
+const DEFAULT_VOLCENGINE_VOICES = { 阿泽: 'multi_male_taocheng_v3_uranus_bigtts', 小晓: 'multi_female_vv_v3_uranus_bigtts' };
+const V2_VOICES = { 阿泽: 'zh_male_taocheng_uranus_bigtts', 小晓: 'zh_female_vv_uranus_bigtts' };
+const V1_RESOURCE = /^seed-tts-1\.0(?:-|$)/i;
 const V2_RESOURCE = /^seed-tts-2\.0/i;
-const V1_SPEAKER = /_(?:moon|mars|wvae)_bigtts$/;
+const V1_SPEAKER = /_(?:moon|mars|wvae)_bigtts$/i;
+
+function normalizeVolcengineModel(model) {
+  if (V1_RESOURCE.test(model)) return V2_MODEL;
+  if (!model || /^(?:doubao-)?seed-tts-3\.0$/i.test(model)) return DEFAULT_VOLCENGINE_RESOURCE_ID;
+  return model;
+}
+
+function resolveVolcengineEndpoint(model, configured) {
+  const base = configured?.replace(/\/+$/, '');
+  if (base && base !== V2_ENDPOINT && base !== DEFAULT_VOLCENGINE_ENDPOINT) return configured;
+  return normalizeVolcengineModel(model) === DEFAULT_VOLCENGINE_RESOURCE_ID ? DEFAULT_VOLCENGINE_ENDPOINT : V2_ENDPOINT;
+}
+
+function streamingEndpoint(endpoint, speaker) {
+  const url = URL.parse(endpoint);
+  if (!url) throw new InputError('语音接口地址无效');
+  const path = url.pathname.replace(/\/+$/, '');
+  const encoded = encodeURIComponent(speaker);
+  if (/%7Bspeaker%7D/i.test(path)) url.pathname = path.replace(/%7Bspeaker%7D/i, encoded);
+  else if (!path || path.endsWith('/api/v3') || path.endsWith('/text-to-speech')) {
+    const base = !path ? '/api/v3/text-to-speech' : path.endsWith('/api/v3') ? path + '/text-to-speech' : path;
+    url.pathname = base + '/' + encoded + '/streaming';
+  }
+  return url.href;
+}
 
 function defaultVolcengineVoices(resourceId) {
-  return V1_RESOURCE.test(resourceId) ? V1_VOICES : DEFAULT_VOLCENGINE_VOICES;
+  return normalizeVolcengineModel(resourceId) === DEFAULT_VOLCENGINE_RESOURCE_ID ? DEFAULT_VOLCENGINE_VOICES : V2_VOICES;
 }
 
 function validateVolcengineVoice(resourceId, voice) {
   if (voice.startsWith('S_')) return;
-  if ((V1_RESOURCE.test(resourceId) && voice.endsWith('_uranus_bigtts')) ||
-      (V2_RESOURCE.test(resourceId) && V1_SPEAKER.test(voice))) {
+  const model = normalizeVolcengineModel(resourceId);
+  const v3Voice = voice.includes('_v3_');
+  if ((model === DEFAULT_VOLCENGINE_RESOURCE_ID && !v3Voice) ||
+      (V2_RESOURCE.test(model) && (v3Voice || V1_SPEAKER.test(voice)))) {
     throw new InputError('所选音色与豆包语音资源版本不匹配');
   }
 }
 
 const AVAILABLE_VOLCENGINE_VOICES = [
+  { id: DEFAULT_VOLCENGINE_VOICES.阿泽, name: '小天 3.0（明快青年男声·阿泽推荐）', gender: 'male' },
+  { id: 'multi_male_m191_v3_uranus_bigtts', name: '云舟 3.0（沉稳播客男声）', gender: 'male' },
+  { id: DEFAULT_VOLCENGINE_VOICES.小晓, name: 'Vivi 3.0（灵动自然女声·小晓推荐）', gender: 'female' },
+  { id: 'multi_female_xiaohe_v3_uranus_bigtts', name: '小何 3.0（亲和对话女声）', gender: 'female' },
+  { id: 'multi_female_tuanzi_v3_uranus_bigtts', name: '团子 3.0（清甜自然女声）', gender: 'female' },
   { id: 'zh_male_taocheng_uranus_bigtts', name: '小天 2.0（明快青年男声·阿泽推荐）', gender: 'male' },
   { id: 'zh_male_m191_uranus_bigtts', name: '云舟 2.0（沉稳播客男声）', gender: 'male' },
   { id: 'zh_male_liufei_uranus_bigtts', name: '刘飞 2.0（对话磁性男声）', gender: 'male' },
@@ -34,8 +69,6 @@ const AVAILABLE_VOLCENGINE_VOICES = [
   { id: 'zh_female_xiaohe_uranus_bigtts', name: '小何 2.0（亲和对话女声）', gender: 'female' },
   { id: 'zh_female_cancan_uranus_bigtts', name: '知性灿灿 2.0（清亮拆解女声）', gender: 'female' },
   { id: 'zh_female_shuangkuaisisi_uranus_bigtts', name: '爽快思思 2.0（干脆活波女声）', gender: 'female' },
-  { id: V1_VOICES.阿泽, name: '阳光青年 1.0', gender: 'male' },
-  { id: V1_VOICES.小晓, name: '灿灿 1.0', gender: 'female' },
 ];
 
 const DIRECTOR_CUES = new Map([
@@ -63,7 +96,30 @@ function permanentBusinessError(code, message) {
   return /\bunauthori[sz]ed\b|\bforbidden\b|\bauth(?:entication|orization)?\s+fail\w*|\binvalid\s+(?:token|key|parameter|speaker)\b|鉴权失败|认证失败|参数错误/i.test(message);
 }
 
-async function readAudio(response, limit) {
+const PERMANENT_ERROR_TYPES = new Set(['validation_error', 'invalid_request', 'authentication_error',
+  'payment_required', 'authorization_error', 'not_found']);
+const PERMANENT_ERROR_CODES = new Set(['missing_api_key', 'invalid_api_key', 'invalid_voice_id',
+  'voice_access_denied', 'voice_not_found', 'insufficient_credits']);
+
+function streamError(record) {
+  const detail = record.error || record;
+  const code = detail.code ?? record.code ?? record.error_code;
+  const denied = () => upstreamError('豆包语音请求被拒绝，请检查 API Key、音色授权、额度和参数', false);
+  const throttled = () => upstreamError('豆包语音请求限流，请稍后重试', true, { rateLimited: true });
+  if (PERMANENT_ERROR_TYPES.has(detail.type)) return denied();
+  if (detail.type === 'rate_limit_error') return throttled();
+  if (PERMANENT_ERROR_CODES.has(code)) return denied();
+  if (Number(code) === 429 || code === 'concurrent_limit_exceeded' || code === 'rate_limit_exceeded') return throttled();
+  // Use untrusted diagnostics only for classification, never for the public message.
+  const description = [code, detail.message, record.message, record.error_message, record.reason,
+    typeof detail === 'string' && detail].join(' ').replace(/[_-]/g, ' ');
+  if (permanentBusinessError(Number(code), description) ||
+      /permission|not granted|access denied|invalid api key|unauthenticated|未授权|无权限|未开通/i.test(description)) return denied();
+  if (!permanentBusinessError(45000000, description)) return throttled();
+  return upstreamError('豆包语音合成失败');
+}
+
+async function readAudio(response, limit, v3 = false) {
   const chunks = [];
   function readLine(line) {
     if (!line.trim()) return;
@@ -74,14 +130,24 @@ async function readAudio(response, limit) {
   }
   function consumeRecord(obj) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw upstreamError('响应行格式无效');
-    if (obj.code !== undefined && obj.code !== 0 && obj.code !== 20000000) {
+    const event = obj.event ?? obj.type;
+    if (v3) {
+      if (event === 'error' || obj.error || (obj.code && obj.code !== 20000000)) throw streamError(obj);
+      if (event === 'final') {
+        if (obj.reason && obj.reason !== 'TTS_STREAM_FINAL_REASON_CLOSED') throw streamError(obj);
+        return true;
+      }
+      if (event === 'ready' || event === 'alignment') return false;
+      if (event !== 'audio') throw upstreamError('语音响应事件无效');
+    } else if (obj.code !== undefined && obj.code !== 0 && obj.code !== 20000000) {
       const code = obj.code;
       const permanent = permanentBusinessError(code, typeof obj.message === 'string' ? obj.message : '');
       throw upstreamError(`状态码 ${Number.isSafeInteger(code) ? code : '未知'}：语音请求失败`, !permanent,
         { rateLimited: code === 45000000 && !permanent });
     }
-    if (typeof obj.data === 'string' && obj.data.length) {
-      const encoded = obj.data;
+    const encoded = v3 ? obj.audio ?? obj.data : obj.data;
+    if (v3 && (typeof encoded !== 'string' || !encoded)) throw upstreamError('语音响应缺少音频分片');
+    if (typeof encoded === 'string' && encoded.length) {
       const bytes = Buffer.from(encoded, 'base64');
       const canonical = bytes.toString('base64');
       if (encoded !== canonical && encoded !== canonical.replace(/=+$/, '')) {
@@ -89,7 +155,7 @@ async function readAudio(response, limit) {
       }
       chunks.push(bytes);
     }
-    return obj.code === 20000000;
+    return !v3 && obj.code === 20000000;
   }
   let pending = [], size = 0;
   // Follow object boundaries across chunks so that an unterminated final line can
@@ -132,7 +198,8 @@ async function readAudio(response, limit) {
       let record;
       try { record = JSON.parse(Buffer.concat(pending, size).toString()); }
       catch { /* The regular line parser reports malformed records at the delimiter or EOF. */ }
-      if (record?.code !== undefined && record.code !== 0 && consumeRecord(record)) return Buffer.concat(chunks);
+      const terminal = v3 ? ['final', 'error'].includes(record?.event ?? record?.type) : record?.code !== undefined && record.code !== 0;
+      if (terminal && consumeRecord(record)) return Buffer.concat(chunks);
     }
   }
   if (size && readLine(Buffer.concat(pending, size).toString())) return Buffer.concat(chunks);
@@ -140,28 +207,45 @@ async function readAudio(response, limit) {
 }
 
 function createVolcengineProvider(options = {}) {
+  const model = normalizeVolcengineModel(options.resourceId || options.model);
   return {
     id: 'volcengine', name: '火山引擎（豆包语音 V3）', requiresAuth: true, authModes: ['apiKey', 'appIdAccessKey'],
     toneVersion: TONE_RULE_VERSION,
-    model: options.resourceId || DEFAULT_VOLCENGINE_RESOURCE_ID, availableModels: ['seed-tts-2.0', 'seed-tts-1.0'],
-    defaultVoices: defaultVolcengineVoices(options.resourceId), defaultVoicesForModel: defaultVolcengineVoices, availableVoices: AVAILABLE_VOLCENGINE_VOICES,
+    model, availableModels: [DEFAULT_VOLCENGINE_RESOURCE_ID, V2_MODEL],
+    defaultVoices: defaultVolcengineVoices(model), defaultVoicesForModel: defaultVolcengineVoices, availableVoices: AVAILABLE_VOLCENGINE_VOICES,
     getScopeHash(voices, overrides) {
       const credentials = { ...options, ...overrides };
-      const endpoint = credentials.endpoint || DEFAULT_VOLCENGINE_ENDPOINT;
-      return speechScopeHash(endpoint, credentials, voices, AVAILABLE_VOLCENGINE_VOICES, DEFAULT_VOLCENGINE_ENDPOINT, TONE_RULE_VERSION);
+      const resource = normalizeVolcengineModel(overrides?.resourceId || overrides?.model || model);
+      const official = resolveVolcengineEndpoint(resource);
+      const scope = resource === DEFAULT_VOLCENGINE_RESOURCE_ID ? resource : TONE_RULE_VERSION;
+      return speechScopeHash(resolveVolcengineEndpoint(resource, credentials.endpoint), credentials, voices, AVAILABLE_VOLCENGINE_VOICES, official, scope);
     },
     async synthesizeToFile({ text, voice, rate, emotion, outputPath, signal, adapterOptions }) {
       if (signal?.aborted) throw new TtsCancelledError();
-      const { apiKey, appId, accessKey, resourceId, endpoint, timeoutMs, allowPrivateEndpoint, lookup } = { ...options, ...adapterOptions };
+      const { apiKey, appId, accessKey, endpoint: configured, timeoutMs, allowPrivateEndpoint, lookup } = { ...options, ...adapterOptions };
+      const requested = adapterOptions?.resourceId || adapterOptions?.model || model;
+      const resource = normalizeVolcengineModel(requested);
+      const v3 = resource === DEFAULT_VOLCENGINE_RESOURCE_ID;
+      const endpoint = resolveVolcengineEndpoint(resource, configured);
+      if (v3 && !apiKey?.trim()) throw new InputError(V3_KEY_REQUIRED);
       if (!apiKey?.trim() && !(appId?.trim() && accessKey?.trim())) {
         throw new InputError('请先配置火山引擎语音 API Key（或 AppID + Access Key）后再生成');
       }
-      const speaker = voice || defaultVolcengineVoices(resourceId).阿泽;
-      const resource = resourceId || DEFAULT_VOLCENGINE_RESOURCE_ID;
+      const speaker = voice && !V1_RESOURCE.test(requested) ? voice : defaultVolcengineVoices(resource).阿泽;
       validateVolcengineVoice(resource, speaker);
       const percent = /^([+-]?\d+(?:\.\d+)?)%$/.exec(rate);
-      const speechRate = percent ? Math.max(-50, Math.min(100, Math.round(Number(percent[1])))) : 0;
       const audioParams = { format: 'mp3', sample_rate: 24000, bit_rate: 128000 };
+      if (v3) {
+        const speed = percent ? Math.max(0.5, Math.min(2, 1 + Number(percent[1]) / 100)) : 1;
+        return synthesizeHttp({
+          name: '火山引擎', endpoint: streamingEndpoint(endpoint, speaker),
+          headers: { 'X-Api-Key': apiKey, 'X-Request-Id': randomUUID() },
+          body: { model_id: resource, text, output_format: audioParams, voice_settings: { speed } },
+          signal, timeoutMs, outputPath, allowPrivateEndpoint, lookup,
+          readAudio: (response, limit) => readAudio(response, limit, true),
+        });
+      }
+      const speechRate = percent ? Math.max(-50, Math.min(100, Math.round(Number(percent[1])))) : 0;
       if (speechRate) audioParams.speech_rate = speechRate;
       const reqParams = { text, speaker, audio_params: audioParams };
       const cleanEmotion = typeof emotion === 'string' && emotion.trim();
@@ -171,7 +255,7 @@ function createVolcengineProvider(options = {}) {
       }
       const auth = apiKey?.trim() ? { 'X-Api-Key': apiKey } : { 'X-Api-App-Id': appId, 'X-Api-Access-Key': accessKey };
       return synthesizeHttp({
-        name: '火山引擎', endpoint: endpoint || DEFAULT_VOLCENGINE_ENDPOINT,
+        name: '火山引擎', endpoint,
         headers: { ...auth, 'X-Api-Resource-Id': resource, 'X-Api-Request-Id': randomUUID() },
         body: {
           user: { uid: 'ai-podcast-generator' },
@@ -184,5 +268,5 @@ function createVolcengineProvider(options = {}) {
 }
 
 const volcengineProvider = createVolcengineProvider();
-module.exports = { validateVolcengineVoice, DEFAULT_VOLCENGINE_ENDPOINT, DEFAULT_VOLCENGINE_RESOURCE_ID, DEFAULT_VOLCENGINE_VOICES,
+module.exports = { normalizeVolcengineModel, resolveVolcengineEndpoint, V3_KEY_REQUIRED, V1_RESOURCE, validateVolcengineVoice, DEFAULT_VOLCENGINE_ENDPOINT, DEFAULT_VOLCENGINE_RESOURCE_ID, DEFAULT_VOLCENGINE_VOICES,
   AVAILABLE_VOLCENGINE_VOICES, createVolcengineProvider, volcengineProvider };

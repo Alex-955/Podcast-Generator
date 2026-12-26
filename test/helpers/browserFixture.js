@@ -51,6 +51,7 @@ function browserFixture(page, { storage = new Map(), desktop, navigator = {}, fe
     removeItem: key => storage.delete(key) };
   async function fetch(url, opts) {
     const data = await fetchData(url, opts);
+    if (data instanceof Response) return data;
     return { ok: true, status: 200, json: async () => ({ success: true, data }) };
   }
   const script = page === 'index' ? 'app.js' : 'mobile.js';

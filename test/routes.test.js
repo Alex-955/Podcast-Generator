@@ -19,7 +19,7 @@ const apiKey = 'offline-credential';
 const baseURL = 'https://offline-task.example';
 const payload = { mode: 'text', content: '离线文章正文', apiKey, baseURL };
 let root, publicDir, server, base, previousEnv;
-let generate, llmRequest, observeProbe, synthesizeOverride;
+let generate, llmRequest, observeProbe, synthesizeOverride, previewOverride;
 const { getTtsProvider } = require('../src/services/ttsProvider');
 
 test.before(async () => {
@@ -41,6 +41,7 @@ test.before(async () => {
     llmRequest: (...args) => llmRequest(...args),
     getTtsProviderById(id) {
       const provider = getTtsProvider(id);
+      if (previewOverride) return { ...provider, synthesizeToFile: previewOverride };
       if (!observeProbe) return provider;
       return { ...provider, synthesizeToFile(args) { observeProbe(args); return provider.synthesizeToFile(args); } };
     },
@@ -1559,4 +1560,114 @@ test('局域网微调及其续跑、取消都验证管理令牌', async t => {
     }
   }
   assert.deepEqual(calls, ['original', 'edit', 'edit']);
+});
+
+test('音色试听只合成固定问候，按角色选音色并返回不可缓存的 MP3', async t => {
+  const audio = makeMp3(4);
+  const calls = [];
+  previewOverride = args => {
+    calls.push(args);
+    fs.writeFileSync(args.outputPath, audio);
+  };
+  t.after(() => { previewOverride = undefined; });
+  const files = fs.readdirSync(root, { recursive: true });
+  for (const [provider, model, role, voiceId, expected] of [
+    ['edge', undefined, '小晓', undefined, 'zh-CN-XiaoxiaoNeural'],
+    ['minimax', 'speech-02-turbo', '阿泽', 'S_custom', 'S_custom'],
+    ['volcengine', 'seed-tts-2.0', '小晓', undefined, 'zh_female_vv_uranus_bigtts'],
+    ['volcengine', 'seed-tts-3.0', '阿泽', undefined, 'multi_male_taocheng_v3_uranus_bigtts'],
+  ]) {
+    const tts = { provider, model, apiKey, speechSpeed: 'relaxed' };
+    const res = await fetch(base + '/api/tts/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role, voiceId, tts, text: '不得朗读'.repeat(1000) }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), audio);
+    const call = calls.at(-1);
+    assert.equal(call.voice, expected);
+    assert.equal(call.text, `你好，我是${role}，欢迎收听拾声集。`);
+    assert.equal(call.rate, provider === 'edge' ? '-8%' : '-10%');
+    assert.equal(path.dirname(path.dirname(call.outputPath)), path.resolve(os.tmpdir()));
+    assert.equal(fs.existsSync(path.dirname(call.outputPath)), false);
+  }
+  await request('tts/preview', 400, { role: '其他' });
+  await request('tts/preview', 400, { role: '阿泽', tts: { provider: 'edge' }, voiceId: 'wrong' });
+  assert.equal(calls.length, 4);
+  assert.deepEqual(fs.readdirSync(root, { recursive: true }), files);
+});
+
+test('试听拒绝损坏的音频，失败不泄露上游凭据、接口地址或临时路径', async t => {
+  const endpoint = 'https://voice-preview.example/private';
+  const tts = { provider: 'volcengine', model: 'doubao-seed-tts-3.0', apiKey, endpoint };
+  t.after(() => { previewOverride = undefined; });
+  for (const fail of [true, false]) {
+    let dir;
+    previewOverride = ({ outputPath }) => {
+      dir = path.dirname(outputPath);
+      fs.writeFileSync(outputPath, 'broken');
+      if (fail) throw upstreamError(`X-Api-Key: ${apiKey} ${endpoint} ${outputPath}`);
+    };
+    const result = await request('tts/preview', 502, { role: '小晓', tts });
+    assert.match(result.error, /试听失败/);
+    assert.ok(dir && !fs.existsSync(dir));
+    for (const secret of ['X-Api-Key', endpoint, dir]) assert.ok(!JSON.stringify(result).includes(secret));
+  }
+});
+
+test('试听客户端断开后取消合成并清理临时目录', { timeout: 5000 }, async t => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers();
+  const cancelled = Promise.withResolvers();
+  previewOverride = ({ outputPath, signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => { cancelled.resolve(); reject(signal.reason); }, { once: true });
+    started.resolve(path.dirname(outputPath));
+  });
+  t.after(() => { previewOverride = undefined; controller.abort(); });
+  const pending = fetch(base + '/api/tts/preview', {
+    method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role: '阿泽', tts: { provider: 'edge' } }),
+  });
+  const dir = await started.promise;
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await cancelled.promise;
+  for (let i = 0; i < 100 && fs.existsSync(dir); i++) await delay(10);
+  assert.equal(fs.existsSync(dir), false);
+});
+
+test('豆包试听从旧版回退到 2.0，切换 3.0 后通过同一接口读取 JSONL 音频', async t => {
+  const { httpTtsFixture } = require('./helpers/httpTtsFixture');
+  const audio = makeMp3(4);
+  const data = audio.toString('base64');
+  const { endpoint, requests } = await httpTtsFixture(t, (res, req) => {
+    if (req.body.model_id) {
+      res.write(JSON.stringify({ event: 'audio', audio: data }) + '\n');
+      res.end(JSON.stringify({ event: 'final', reason: 'TTS_STREAM_FINAL_REASON_CLOSED' }));
+    } else {
+      res.end(JSON.stringify({ code: 0, data }) + '\n' + JSON.stringify({ code: 20000000 }));
+    }
+  });
+  setEnv(t, { ALLOW_PRIVATE_TTS_ENDPOINT: '1', VOLCENGINE_TTS_API_KEY: '' });
+  const tts = { provider: 'volcengine', endpoint, appId: 'fixture-app', accessKey: 'fixture-access' };
+  const role = '小晓';
+  const denied = await request('tts/preview', 400, { role, tts: { ...tts, resourceId: 'seed-tts-3.0' } });
+  assert.match(denied.error, /3\.0 需使用新版 API Key/);
+  assert.equal(requests.length, 0);
+  for (const settings of [{ ...tts, resourceId: 'seed-tts-1.0' },
+    { provider: 'volcengine', endpoint, apiKey, resourceId: 'seed-tts-3.0' }]) {
+    const res = await fetch(base + '/api/tts/preview', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role, tts: settings, voiceId: settings.apiKey ? 'S_preview' : 'zh_female_cancan_mars_bigtts' }),
+    });
+    assert.equal(res.status, 200);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), audio);
+  }
+  assert.equal(requests[0].headers['x-api-resource-id'], 'seed-tts-2.0');
+  assert.equal(requests[0].body.req_params.speaker, 'zh_female_vv_uranus_bigtts');
+  assert.equal(requests[1].body.model_id, 'doubao-seed-tts-3.0');
+  assert.equal(requests[1].headers['x-api-key'], apiKey);
+  assert.equal(requests[1].body.text, requests[0].body.req_params.text);
 });
