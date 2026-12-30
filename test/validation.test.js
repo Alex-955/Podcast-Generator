@@ -164,3 +164,11 @@ test('MiMo 按量与 Token Plan 凭据在普通错误文本中也会脱敏', () 
     assert.equal(redactSecrets('错误 ' + key), '错误 ' + prefix + '-***');
   }
 });
+
+test('Token Plan 脱敏保留文章路径、查询参数和台词中的 HTTP 术语', () => {
+  const link = 'https://example.com/http-request?tag=http-server';
+  const text = '用 http-server 接收 http-request。';
+  assert.equal(redactSecrets(link), link);
+  assert.equal(redactSecrets(text), text);
+  assert.equal(redactSecrets('凭据tp-abc123，另一个：ttp-abc123'), '凭据tp-***，另一个：ttp-***');
+});
