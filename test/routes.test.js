@@ -521,7 +521,7 @@ test('删除鉴权使用套接字回环地址或配置的管理令牌', async t 
 
 test('语音服务目录实时报告配置状态，创建任务同步拒绝缺失凭据与端点错配', async t => {
   const env = {
-    TTS_PROVIDER: 'minimax', MINIMAX_API_KEY: '', MINIMAX_TTS_ENDPOINT: 'https://minimax-private.example/speech',
+    TTS_PROVIDER: 'minimax', MIMO_API_KEY: '', MINIMAX_API_KEY: '', MINIMAX_TTS_ENDPOINT: 'https://minimax-private.example/speech',
     VOLCENGINE_TTS_API_KEY: '', VOLCENGINE_TTS_APP_ID: '', VOLCENGINE_TTS_ACCESS_KEY: '',
     VOLCENGINE_TTS_ENDPOINT: 'https://volc-private.example/speech',
   };
@@ -536,17 +536,17 @@ test('语音服务目录实时报告配置状态，创建任务同步拒绝缺�
     const { success, data } = await response.json();
     assert.equal(success, true);
     assert.equal(data.defaultProvider, 'minimax');
-    assert.deepEqual(data.items.map(p => p.id), ['edge', 'minimax', 'volcengine']);
+    assert.deepEqual(data.items.map(p => p.id), ['edge', 'minimax', 'volcengine', 'mimo']);
     for (const value of [env.MINIMAX_TTS_ENDPOINT, env.VOLCENGINE_TTS_ENDPOINT, 'fake-mini-key', 'fake-app-id', 'fake-access-key']) {
       assert.ok(!JSON.stringify(data).includes(value));
     }
     return data.items.map(p => p.serverConfigured);
   };
-  assert.deepEqual(await list(), [true, false, false]);
+  assert.deepEqual(await list(), [true, false, false, false]);
   await request('tasks', 400, payload);
-  for (const provider of ['minimax', 'volcengine', 'missing']) await request('tasks', 400, { ...payload, tts: { provider } });
+  for (const provider of ['minimax', 'volcengine', 'mimo', 'missing']) await request('tasks', 400, { ...payload, tts: { provider } });
   Object.assign(process.env, { MINIMAX_API_KEY: 'fake-mini-key', VOLCENGINE_TTS_APP_ID: 'fake-app-id', VOLCENGINE_TTS_ACCESS_KEY: 'fake-access-key' });
-  assert.deepEqual(await list(), [true, true, true]);
+  assert.deepEqual(await list(), [true, true, true, false]);
   const endpoint = 'https://other-offline.example/audio';
   for (const tts of [{ provider: 'minimax' }, { provider: 'volcengine' }, { provider: 'volcengine', appId: 'own-app' },
     { provider: 'volcengine', accessKey: 'own-access' }]) {
@@ -1574,6 +1574,7 @@ test('音色试听只合成固定问候，按角色选音色并返回不可缓�
   for (const [provider, model, role, voiceId, expected] of [
     ['edge', undefined, '小晓', undefined, 'zh-CN-XiaoxiaoNeural'],
     ['minimax', 'speech-02-turbo', '阿泽', 'S_custom', 'S_custom'],
+    ['mimo', 'mimo-v2.5-tts', '小晓', undefined, '茉莉'],
     ['volcengine', 'seed-tts-2.0', '小晓', undefined, 'zh_female_vv_uranus_bigtts'],
     ['volcengine', 'seed-tts-3.0', '阿泽', undefined, 'multi_male_taocheng_v3_uranus_bigtts'],
   ]) {
@@ -1595,7 +1596,7 @@ test('音色试听只合成固定问候，按角色选音色并返回不可缓�
   }
   await request('tts/preview', 400, { role: '其他' });
   await request('tts/preview', 400, { role: '阿泽', tts: { provider: 'edge' }, voiceId: 'wrong' });
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 5);
   assert.deepEqual(fs.readdirSync(root, { recursive: true }), files);
 });
 
@@ -1670,4 +1671,41 @@ test('豆包试听从旧版回退到 2.0，切换 3.0 后通过同一接口读�
   assert.equal(requests[1].body.model_id, 'doubao-seed-tts-3.0');
   assert.equal(requests[1].headers['x-api-key'], apiKey);
   assert.equal(requests[1].body.text, requests[0].body.req_params.text);
+});
+
+test('MiMo 服务端凭据仅用于绑定的接口，连接测试与实时试听共用预置音色', async t => {
+  const { httpTtsFixture } = require('./helpers/httpTtsFixture');
+  const audio = makeMp3(4);
+  const { endpoint, requests } = await httpTtsFixture(t, res => res.end(JSON.stringify({
+    choices: [{ message: { audio: { data: audio.toString('base64') } } }],
+  })));
+  setEnv(t, { MIMO_API_KEY: apiKey, MIMO_TTS_MODEL: 'mimo-fixture', MIMO_TTS_ENDPOINT: endpoint,
+    ALLOW_PRIVATE_TTS_ENDPOINT: '1' });
+  const catalog = await (await fetch(base + '/api/tts/providers')).json();
+  const mimo = catalog.data.items.find(item => item.id === 'mimo');
+  assert.equal(mimo.serverConfigured, true);
+  assert.equal(mimo.defaultModel, 'mimo-fixture');
+  assert.deepEqual(mimo.availableModels, ['mimo-v2.5-tts']);
+  for (const secret of [endpoint, apiKey]) assert.ok(!JSON.stringify(catalog).includes(secret));
+  const tts = { provider: 'mimo' };
+  const other = { ...tts, endpoint: endpoint + '/other', appId: 'unused', accessKey: 'unused' };
+  await request('tts/test', 400, { tts: other });
+  await request('tts/preview', 400, { tts: other, role: '小晓' });
+  assert.equal(requests.length, 0);
+  await request('tts/test', 200, { tts });
+  assert.equal(requests[0].headers['api-key'], apiKey);
+  assert.equal(requests[0].body.model, 'mimo-fixture');
+  assert.equal(requests[0].body.audio.voice, '苏打');
+  const res = await fetch(base + '/api/tts/preview', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tts: { ...other, apiKey: 'own-credential', model: 'mimo-v2.5-tts' }, role: '小晓', voiceId: '冰糖' }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), audio);
+  assert.equal(requests[1].headers['api-key'], 'own-credential');
+  assert.equal(requests[1].body.audio.voice, '冰糖');
+  assert.match(requests[1].body.messages.at(-1).content, /小晓/);
+  process.env.ALLOW_PRIVATE_TTS_ENDPOINT = '';
+  await request('tts/test', 400, { tts });
+  assert.equal(requests.length, 2);
 });

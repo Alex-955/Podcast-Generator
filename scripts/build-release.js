@@ -16,7 +16,7 @@ const SOURCE_FILES = Object.freeze([
   'src/services/lanCompanion.js', 'src/services/qrSvg.js',
   'src/services/edgeTtsAdapter.js', 'src/services/extractor.js', 'src/services/httpTts.js',
   'src/services/inboxStore.js', 'src/services/imageExtractor.js', 'src/services/instanceLock.js', 'src/services/llmCredentials.js',
-  'src/services/llmModels.js', 'src/services/minimaxTtsProvider.js', 'src/services/mp3Utils.js',
+  'src/services/llmModels.js', 'src/services/minimaxTtsProvider.js', 'src/services/mimoTtsProvider.js', 'src/services/mp3Utils.js',
   'src/services/podcastPublication.js', 'src/services/providerHttp.js', 'src/services/publicModel.js', 'src/services/scriptEngine.js',
   'src/services/speechNormalize.js', 'src/services/styleRecommender.js', 'src/services/taskManager.js',
   'src/services/textPolisher.js', 'src/services/ttsCache.js', 'src/services/ttsCredentials.js',
@@ -50,7 +50,7 @@ const CONTENT_RULES = [
   ['本机绝对路径', /(?:^|[\s"'\x60(=:])\/(?:Users|home)\/[^\s/\\"'\x60<>),;:]+(?:\/|$|[\s"'\x60<>),;:])/],
   ['本机绝对路径', /(?:^|[\s"'\x60(=:])[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}[^\s/\\"'\x60<>),;:]+(?:[\\/]|$|[\s"'\x60<>),;:])/i],
   ['私钥头', /-{5}BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-{5}/i],
-  ['疑似 API 密钥', /\b(?:sk-[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[A-Za-z0-9_-]{35}|xox[baprs]-[A-Za-z0-9-]{20,})\b/],
+  ['疑似 API 密钥', /\b(?:(?:sk|t{1,2}p)-[A-Za-z0-9_-]{20,}|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AIza[A-Za-z0-9_-]{35}|xox[baprs]-[A-Za-z0-9-]{20,})\b/],
 ];
 
 function parseArgs(argv) {

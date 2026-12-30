@@ -27,7 +27,7 @@ test('各厂商的任务语速进入原生请求和缓存键，显式台词速�
   const cache = createTtsCache(path.join(root, 'cache'));
   const audio = makeMp3(2);
   const dialogue = [{ speaker: '阿泽', text: '常见的 1080p 视频' }, { speaker: '阿泽', text: '特别的台词', rate: '+8%' }];
-  for (const [id, expectedRelaxedRate] of [['edge', '-8%'], ['minimax', '-10%'], ['volcengine', '-10%']]) {
+  for (const [id, expectedRelaxedRate] of [['edge', '-8%'], ['minimax', '-10%'], ['volcengine', '-10%'], ['mimo', '-10%']]) {
     const calls = [];
     const provider = { id, model: 'test', defaultVoices: DEFAULT_VOICES, synthesizeToFile({ text, rate, outputPath }) {
       calls.push([text, rate]);

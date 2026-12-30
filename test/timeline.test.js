@@ -471,3 +471,17 @@ test('旧安装仅有 intro.mp3 时继续校验实际格式，兼容才拼入', 
   assert.deepEqual(timeline.mergeOptions.introAudio, compatible);
   approx(timeline.sentences[0].startTime, 64 * 1152 / 32000);
 });
+
+test('MPEG-1、2、2.5 Layer III 逐帧计时，无兼容片头时从零开始', t => {
+  for (const [header, frameSize, seconds] of [
+    [HEADER_48K, FRAME_SIZE_48K, 1152 / 48000],
+    [Buffer.from([0xff, 0xf3, 0x68, 0xc0]), 216, 576 / 16000],
+    [Buffer.from([0xff, 0xe3, 0x64, 0xc0]), 288, 576 / 12000],
+  ]) {
+    const { entries } = setupEntries(t, [5, 6], { header, frameSize });
+    const timeline = buildSentenceTimeline(entries, { includeIntro: true });
+    assert.equal(timeline.mergeOptions.introAudio, undefined);
+    assert.equal(timeline.sentences[0].startTime, 0);
+    approx(timeline.totalDuration, 11 * seconds + timeline.sentenceGap);
+  }
+});

@@ -690,6 +690,10 @@
                     <span class="provider-name">MiniMax Speech</span>
                     <span class="provider-tag">多种音色</span>
                   </button>
+                  <button type="button" class="provider-option" data-tts-provider="mimo" role="radio" aria-checked="false">
+                    <span class="provider-name">小米 · MiMo</span>
+                    <span class="provider-tag">限时免费</span>
+                  </button>
                   <button type="button" class="provider-option" data-tts-provider="edge" role="radio" aria-checked="false">
                     <span class="provider-name">Edge 免费</span>
                     <span class="provider-tag">免密钥试用</span>
@@ -736,6 +740,50 @@
                     <label for="settingMinimaxEndpoint" class="form-label">MiniMax Endpoint</label>
                     <input type="url" id="settingMinimaxEndpoint" class="field-input" placeholder="https://api.minimaxi.com/v1/t2a_v2" spellcheck="false">
                     <p class="form-help">国内版官方地址已默认内置；填写自定义地址时须同时填写上方 API Key。</p>
+                  </div>
+                </details>
+              </div>
+
+              <!-- 小米 MiMo TTS -->
+              <div id="ttsFieldsMimo" class="tts-provider-fields hidden">
+                <div class="form-field">
+                  <label for="settingMimoKey" class="form-label">小米 MiMo API Key</label>
+                  <div class="password-wrap">
+                    <input type="password" id="settingMimoKey" class="field-input" placeholder="填入 小米 MiMo 开放平台 API Key" autocomplete="off" spellcheck="false">
+                    <button type="button" id="btnToggleMimoKey" class="btn-reveal" aria-label="显示或隐藏 小米 MiMo API Key">显示</button>
+                  </div>
+                  <p class="form-help">密钥仅本次会话有效，关闭应用或刷新后需重新填写。</p>
+                  <p id="mimoServerHint" class="form-help is-server-ready hidden">服务端 .env 已配置 MiMo 密钥，使用服务端默认地址时可留空。</p>
+                </div>
+
+                <div class="form-field">
+                  <label for="settingMimoModel" class="form-label">合成模型</label>
+                  <select id="settingMimoModel" class="field-select"></select>
+                </div>
+
+                <div class="field-row-2">
+                  <div class="form-field">
+                    <div class="label-with-toggle">
+                      <label for="settingMimoVoiceHost" class="form-label">阿泽（主持音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="阿泽" aria-label="试听阿泽音色">▶ 试听</button>
+                    </div>
+                    <select id="settingMimoVoiceHost" class="field-select"></select>
+                  </div>
+                  <div class="form-field">
+                    <div class="label-with-toggle">
+                      <label for="settingMimoVoiceGuest" class="form-label">小晓（嘉宾音色）</label>
+                      <button type="button" class="voice-preview" data-preview-role="小晓" aria-label="试听小晓音色">▶ 试听</button>
+                    </div>
+                    <select id="settingMimoVoiceGuest" class="field-select"></select>
+                  </div>
+                </div>
+
+                <details class="advanced-disclosure">
+                  <summary>高级选项 · 自定义接口地址（可选）</summary>
+                  <div class="form-field advanced-field">
+                    <label for="settingMimoEndpoint" class="form-label">小米 MiMo Endpoint</label>
+                    <input type="url" id="settingMimoEndpoint" class="field-input" placeholder="https://api.xiaomimimo.com/v1/chat/completions" spellcheck="false">
+                    <p class="form-help">Token Plan 可填 https://token-plan-cn.xiaomimimo.com/v1/chat/completions，使用自定义地址须填写对应密钥。</p>
                   </div>
                 </details>
               </div>

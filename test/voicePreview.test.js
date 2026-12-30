@@ -163,3 +163,67 @@ test('两位主播共用音色时缓存区分问候语，同一角色回放复�
   assert.notEqual(page.players[0].src, page.players[1].src);
   assert.equal(page.players[0].src, page.players[2].src);
 });
+
+test('四家语音服务切换互不串用，MiMo 连接与试听使用表单，密钥只在当前会话保留', async () => {
+  const storage = new Map();
+  const requests = [];
+  const key = 'fixture-session-only';
+  const endpoint = 'https://token-plan-cn.xiaomimimo.com/v1/chat/completions';
+  async function open() {
+    const page = browserFixture('index', { storage, fetchData(url, options) {
+      if (url !== '/api/tts/test' && url !== '/api/tts/preview') return { items: [] };
+      requests.push({ url, ...JSON.parse(options.body) });
+      return url === '/api/tts/preview' ? audio() : { provider: 'mimo', latencyMs: 10 };
+    } });
+    await page.start();
+    await page.id('btnSettings').fire('click');
+    await page.id('settingsTabTts').fire('click');
+    return page;
+  }
+  const { id, find } = await open();
+  const buttons = find('[data-tts-provider]');
+  assert.equal(buttons.length, 4);
+  for (const [provider, panel] of Object.entries({ edge: 'Edge', minimax: 'Minimax', volcengine: 'Volcengine', mimo: 'Mimo' })) {
+    await find(`[data-tts-provider="${provider}"]`)[0].fire('click');
+    assert.deepEqual(buttons.filter(el => el.getAttribute('aria-checked') === 'true').map(el => el.dataset.ttsProvider), [provider]);
+    const visible = find('.tts-provider-fields').filter(el => !el.classList.contains('hidden'));
+    assert.equal(visible.length, 1);
+    assert.equal(visible[0], id('ttsFields' + panel));
+  }
+  assert.equal(id('settingMimoModel').value, 'mimo-v2.5-tts');
+  assert.equal(id('settingMimoVoiceHost').value, '苏打');
+  assert.equal(id('settingMimoVoiceGuest').value, '茉莉');
+  assert.deepEqual(new Set(id('settingMimoVoiceHost').options.map(el => el.value)),
+    new Set(['苏打', '白桦', '茉莉', '冰糖', 'Mia', 'Chloe', 'Milo', 'Dean', 'mimo_default']));
+  id('settingMimoKey').value = key;
+  await id('btnToggleMimoKey').fire('click');
+  assert.equal(id('settingMimoKey').type, 'text');
+  id('settingMimoEndpoint').value = endpoint;
+  id('settingMimoVoiceGuest').value = '冰糖';
+  await id('btnTestTts').fire('click');
+  const [host, guest] = find('#ttsFieldsMimo .voice-preview');
+  await host.fire('click');
+  await guest.fire('click');
+  assert.deepEqual(requests.map(x => x.url), ['/api/tts/test', '/api/tts/preview', '/api/tts/preview']);
+  assert.deepEqual(requests.slice(1).map(x => x.voiceId), ['苏打', '冰糖']);
+  for (const { tts } of requests) {
+    assert.equal(tts.provider, 'mimo');
+    assert.equal(tts.model, 'mimo-v2.5-tts');
+    assert.equal(tts.apiKey, key);
+    assert.equal(tts.endpoint, endpoint);
+  }
+  await find('[data-tts-provider="edge"]')[0].fire('click');
+  await find('#ttsFieldsEdge .voice-preview')[0].fire('click');
+  assert.equal(requests.at(-1).tts.provider, 'edge');
+  assert.equal(requests.at(-1).tts.apiKey, undefined);
+  await find('[data-tts-provider="mimo"]')[0].fire('click');
+  await id('settingsForm').fire('submit');
+  assert.ok(!Array.from(storage.values()).join('').includes(key));
+  await id('btnSettings').fire('click');
+  assert.equal(id('settingMimoKey').type, 'password');
+  assert.equal(id('settingMimoKey').value, key);
+  const reopened = await open();
+  assert.equal(reopened.id('settingMimoKey').value, '');
+  assert.equal(reopened.id('settingMimoVoiceGuest').value, '冰糖');
+  assert.equal(reopened.id('ttsFieldsMimo').classList.contains('hidden'), false);
+});
