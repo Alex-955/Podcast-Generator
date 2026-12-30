@@ -150,6 +150,27 @@
         serverConfigured: false,
       },
       {
+        id: 'mimo',
+        name: '小米 MiMo TTS',
+        requiresAuth: true,
+        authModes: ['apiKey'],
+        availableModels: ['mimo-v2.5-tts'],
+        defaultModel: 'mimo-v2.5-tts',
+        defaultVoices: { 阿泽: '苏打', 小晓: '茉莉' },
+        availableVoices: [
+          { id: '苏打', name: '苏打（中文·阳光少年·阿泽推荐）', gender: 'male' },
+          { id: '白桦', name: '白桦（中文·成熟男声）', gender: 'male' },
+          { id: '茉莉', name: '茉莉（中文·知性女声·小晓推荐）', gender: 'female' },
+          { id: '冰糖', name: '冰糖（中文·活泼少女）', gender: 'female' },
+          { id: 'Mia', name: 'Mia（英文·Lively girl）', gender: 'female' },
+          { id: 'Chloe', name: 'Chloe（英文·Sweet Dreamy）', gender: 'female' },
+          { id: 'Milo', name: 'Milo（英文·Sunny boy）', gender: 'male' },
+          { id: 'Dean', name: 'Dean（英文·Steady Gentle）', gender: 'male' },
+          { id: 'mimo_default', name: '默认（随集群变化）' },
+        ],
+        serverConfigured: false,
+      },
+      {
         id: 'volcengine',
         name: '火山引擎（豆包语音 3.0）',
         requiresAuth: true,
@@ -195,12 +216,14 @@
   };
 
   const TTS_SHORT_LABELS = {
+    mimo: '小米 · MiMo',
     minimax: 'MiniMax Speech',
     volcengine: '火山 · 豆包',
     edge: 'Edge 免费',
   };
 
   const TTS_COMPACT_LABELS = {
+    mimo: 'MiMo',
     minimax: 'MiniMax',
     volcengine: '豆包',
     edge: 'Edge 免费',
@@ -229,6 +252,7 @@
   };
 
   const TTS_GUIDES = {
+    mimo: '小米 MiMo 语音当前限时免费，请在小米 MiMo 开放平台申请 sk- 开头的密钥。无需密钥可选 Edge。',
     minimax: '默认采用新一代 speech-2.8-turbo（比 02-hd 省约 43% 费用），内置句间节流防 1002 限流。前往 platform.minimaxi.com 创建 API Key 即可使用。',
     volcengine: '长篇收听首选豆包语音 3.0。试试小天和 Vivi 的双人搭配，语气自然，适合连续收听。在 console.volcengine.com/speech/app 开通「大模型语音合成」后获取 API Key。',
     edge: '免费试听，无需语音密钥。遇到限流，或希望长篇对话更自然，可以选择火山引擎（豆包语音 3.0）。',
@@ -237,6 +261,13 @@
   const DEFAULT_TTS_CONFIG = {
     provider: '',
     speechSpeed: 'relaxed',
+    mimo: {
+      apiKey: '',
+      model: 'mimo-v2.5-tts',
+      endpoint: '',
+      voiceHost: '苏打',
+      voiceGuest: '茉莉',
+    },
     minimax: {
       apiKey: '',
       model: 'speech-2.8-turbo',
@@ -446,6 +477,7 @@
     settingVisionModel: document.getElementById('settingVisionModel'),
 
     ttsProviderButtons: document.querySelectorAll('[data-tts-provider]'),
+    ttsFieldsMimo: document.getElementById('ttsFieldsMimo'),
     ttsFieldsMinimax: document.getElementById('ttsFieldsMinimax'),
     ttsFieldsVolcengine: document.getElementById('ttsFieldsVolcengine'),
     ttsFieldsEdge: document.getElementById('ttsFieldsEdge'),
@@ -456,6 +488,13 @@
     settingMinimaxVoiceHost: document.getElementById('settingMinimaxVoiceHost'),
     settingMinimaxVoiceGuest: document.getElementById('settingMinimaxVoiceGuest'),
     settingMinimaxEndpoint: document.getElementById('settingMinimaxEndpoint'),
+    settingMimoKey: document.getElementById('settingMimoKey'),
+    btnToggleMimoKey: document.getElementById('btnToggleMimoKey'),
+    mimoServerHint: document.getElementById('mimoServerHint'),
+    settingMimoModel: document.getElementById('settingMimoModel'),
+    settingMimoVoiceHost: document.getElementById('settingMimoVoiceHost'),
+    settingMimoVoiceGuest: document.getElementById('settingMimoVoiceGuest'),
+    settingMimoEndpoint: document.getElementById('settingMimoEndpoint'),
 
     volcAuthButtons: document.querySelectorAll('[data-volc-auth]'),
     volcAuthApiKeyGroup: document.getElementById('volcAuthApiKeyGroup'),
@@ -731,11 +770,12 @@
     const base = {
       provider: typeof parsed?.provider === 'string' ? parsed.provider : DEFAULT_TTS_CONFIG.provider,
       speechSpeed: ['relaxed', 'standard'].includes(parsed?.speechSpeed) ? parsed.speechSpeed : DEFAULT_TTS_CONFIG.speechSpeed,
+      mimo: { ...DEFAULT_TTS_CONFIG.mimo, ...parsed?.mimo, apiKey: '' },
       minimax: { ...DEFAULT_TTS_CONFIG.minimax, ...(parsed?.minimax && typeof parsed.minimax === 'object' ? parsed.minimax : {}) },
       volcengine: { ...DEFAULT_TTS_CONFIG.volcengine, ...(parsed?.volcengine && typeof parsed.volcengine === 'object' ? parsed.volcengine : {}) },
       edge: { ...DEFAULT_TTS_CONFIG.edge, ...(parsed?.edge && typeof parsed.edge === 'object' ? parsed.edge : {}) },
     };
-    if (!['minimax', 'volcengine', 'edge', ''].includes(base.provider)) {
+    if (!Object.hasOwn(TTS_SHORT_LABELS, base.provider)) {
       base.provider = '';
     }
     if (!['apiKey', 'appIdAccessKey'].includes(base.volcengine.authMode)) {
@@ -757,13 +797,13 @@
   }
 
   function saveTtsConfigToStorage() {
-    const { volcengine, ...rest } = state.ttsConfig;
+    const { volcengine, mimo, ...rest } = state.ttsConfig;
     // 两个版本共用输入框，切换回 2.0 也不能持久化此前填入的 3.0 密钥。
-    writeStorage(STORAGE_KEYS.ttsConfig, JSON.stringify({ ...rest, volcengine: { ...volcengine, apiKey: '' } }));
+    writeStorage(STORAGE_KEYS.ttsConfig, JSON.stringify({ ...rest, mimo: { ...mimo, apiKey: '' }, volcengine: { ...volcengine, apiKey: '' } }));
   }
 
   function resolveEffectiveTtsProviderId() {
-    if (['minimax', 'volcengine', 'edge'].includes(state.ttsConfig.provider)) {
+    if (Object.hasOwn(TTS_SHORT_LABELS, state.ttsConfig.provider)) {
       return state.ttsConfig.provider;
     }
     return state.ttsCatalog?.defaultProvider || 'edge';
@@ -1671,18 +1711,18 @@
     const cfg = source || state.ttsConfig;
     const provider = providerOverride || resolveEffectiveTtsProviderId();
     const speechSpeed = cfg.speechSpeed === 'standard' ? 'standard' : 'relaxed';
-    if (provider === 'minimax') {
+    if (provider === 'minimax' || provider === 'mimo') {
       const out = {
-        provider: 'minimax',
+        provider,
         speechSpeed,
-        model: cfg.minimax.model || DEFAULT_TTS_CONFIG.minimax.model,
+        model: cfg[provider].model || DEFAULT_TTS_CONFIG[provider].model,
         voiceMapping: {
-          阿泽: cfg.minimax.voiceHost || DEFAULT_TTS_CONFIG.minimax.voiceHost,
-          小晓: cfg.minimax.voiceGuest || DEFAULT_TTS_CONFIG.minimax.voiceGuest,
+          阿泽: cfg[provider].voiceHost || DEFAULT_TTS_CONFIG[provider].voiceHost,
+          小晓: cfg[provider].voiceGuest || DEFAULT_TTS_CONFIG[provider].voiceGuest,
         },
       };
-      if (cfg.minimax.apiKey?.trim()) out.apiKey = cfg.minimax.apiKey.trim();
-      if (cfg.minimax.endpoint?.trim()) out.endpoint = cfg.minimax.endpoint.trim();
+      if (cfg[provider].apiKey?.trim()) out.apiKey = cfg[provider].apiKey.trim();
+      if (cfg[provider].endpoint?.trim()) out.endpoint = cfg[provider].endpoint.trim();
       return out;
     }
     if (provider === 'volcengine') {
@@ -1792,7 +1832,7 @@
       safeTaskText(err.message) || '请求未能完成';
     showToast(msg);
     if (err.status === 400) {
-      if (/语音|MiniMax|火山|豆包|音色|TTS|AppID|Access Key|资源版本/i.test(msg)) {
+      if (/语音|MiniMax|MiMo|火山|豆包|音色|TTS|AppID|Access Key|资源版本/i.test(msg)) {
         openSettingsModal('tts');
       } else if (/API Key|接口地址|模型/i.test(msg)) {
         openSettingsModal('llm');
@@ -2225,6 +2265,7 @@
       state.llm?.apiKey,
       ...Array.from(state.llmProfiles.values(), profile => profile.apiKey),
       state.visionConfig?.apiKey,
+      state.ttsConfig?.mimo?.apiKey,
       state.ttsConfig?.minimax?.apiKey,
       state.ttsConfig?.volcengine?.apiKey,
       state.ttsConfig?.volcengine?.appId,
@@ -2233,6 +2274,7 @@
       .map((v) => String(v || '').trim())
       .filter(Boolean);
     const customEndpoints = [
+      state.ttsConfig?.mimo?.endpoint,
       state.ttsConfig?.minimax?.endpoint,
       state.ttsConfig?.volcengine?.endpoint,
       state.visionConfig?.baseURL,
@@ -2248,7 +2290,7 @@
     if (!value) return false;
     const secrets = collectKnownClientSecrets();
     if (secrets.some((secret) => value.includes(secret))) return true;
-    if (/\bsk-[A-Za-z0-9_-]{6,}|\bfile:(?:\/\/)?\/?[^\s"'<>]+/i.test(value)) return true;
+    if (/\b(?:sk|t{1,2}p)-[A-Za-z0-9_-]{6,}|\bfile:(?:\/\/)?\/?[^\s"'<>]+/i.test(value)) return true;
     const slashMatches = value.matchAll(/\/\/[^\s"'<>),\]，。）】》」』；、]+/gu);
     for (const match of slashMatches) {
       const before = value.slice(0, match.index);
@@ -3384,7 +3426,7 @@
   }
 
   function buildResynthesizeTtsPayload(podcast) {
-    const providerId = ['minimax', 'volcengine', 'edge'].includes(podcast?.ttsProvider)
+    const providerId = Object.hasOwn(TTS_SHORT_LABELS, podcast?.ttsProvider)
       ? podcast.ttsProvider
       : resolveEffectiveTtsProviderId();
     const payload = buildTtsPayload(state.ttsConfig, providerId);
@@ -4230,28 +4272,19 @@
   }
 
   function hydrateTtsControlsFromCatalog() {
-    const minimax = getCatalogProvider('minimax');
     const volc = getCatalogProvider('volcengine');
     const edge = getCatalogProvider('edge');
 
-    if (minimax) {
-      populateSelect(
-        dom.settingMinimaxModel,
-        (minimax.availableModels || []).map((id) => ({ value: id, label: TTS_MODEL_LABELS[id] || id })),
-        state.ttsConfig.minimax.model,
-        minimax.defaultModel
-      );
-      renderVoiceSelects(
-        minimax.availableVoices || [],
-        dom.settingMinimaxVoiceHost,
-        dom.settingMinimaxVoiceGuest,
-        state.ttsConfig.minimax.voiceHost,
-        state.ttsConfig.minimax.voiceGuest,
-        minimax.defaultVoices
-      );
-      if (dom.minimaxServerHint) {
-        dom.minimaxServerHint.classList.toggle('hidden', !minimax.serverConfigured);
-      }
+    for (const [id, model, host, guest, hint] of [
+      ['minimax', dom.settingMinimaxModel, dom.settingMinimaxVoiceHost, dom.settingMinimaxVoiceGuest, dom.minimaxServerHint],
+      ['mimo', dom.settingMimoModel, dom.settingMimoVoiceHost, dom.settingMimoVoiceGuest, dom.mimoServerHint],
+    ]) {
+      const provider = getCatalogProvider(id);
+      const config = state.ttsConfig[id];
+      populateSelect(model, provider.availableModels.map(value => ({ value, label: TTS_MODEL_LABELS[value] || value })),
+        config.model, provider.defaultModel);
+      renderVoiceSelects(provider.availableVoices, host, guest, config.voiceHost, config.voiceGuest, provider.defaultVoices);
+      hint.classList.toggle('hidden', !provider.serverConfigured);
     }
 
     if (volc) {
@@ -4285,12 +4318,13 @@
 
   function selectTtsProviderInModal(providerId) {
     stopVoicePreview();
-    state.modalTtsProvider = ['minimax', 'volcengine', 'edge'].includes(providerId) ? providerId : 'edge';
+    state.modalTtsProvider = Object.hasOwn(TTS_SHORT_LABELS, providerId) ? providerId : 'edge';
     dom.ttsProviderButtons.forEach((btn) => {
       const active = btn.dataset.ttsProvider === state.modalTtsProvider;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-checked', String(active));
     });
+    dom.ttsFieldsMimo.classList.toggle('hidden', state.modalTtsProvider !== 'mimo');
     if (dom.ttsFieldsMinimax) dom.ttsFieldsMinimax.classList.toggle('hidden', state.modalTtsProvider !== 'minimax');
     if (dom.ttsFieldsVolcengine) dom.ttsFieldsVolcengine.classList.toggle('hidden', state.modalTtsProvider !== 'volcengine');
     if (dom.ttsFieldsEdge) dom.ttsFieldsEdge.classList.toggle('hidden', state.modalTtsProvider !== 'edge');
@@ -4387,6 +4421,13 @@
         endpoint: dom.settingMinimaxEndpoint.value.trim(),
         voiceHost: dom.settingMinimaxVoiceHost.value || defaultsMinimax.voiceHost,
         voiceGuest: dom.settingMinimaxVoiceGuest.value || defaultsMinimax.voiceGuest,
+      },
+      mimo: {
+        apiKey: dom.settingMimoKey.value.trim(),
+        model: dom.settingMimoModel.value || DEFAULT_TTS_CONFIG.mimo.model,
+        endpoint: dom.settingMimoEndpoint.value.trim(),
+        voiceHost: dom.settingMimoVoiceHost.value || DEFAULT_TTS_CONFIG.mimo.voiceHost,
+        voiceGuest: dom.settingMimoVoiceGuest.value || DEFAULT_TTS_CONFIG.mimo.voiceGuest,
       },
       volcengine: {
         authMode: state.modalVolcAuthMode,
@@ -4721,6 +4762,10 @@
     dom.settingMinimaxEndpoint.value = state.ttsConfig.minimax.endpoint;
     resetSecretFieldVisibility(dom.settingMinimaxKey, dom.btnToggleMinimaxKey);
 
+    dom.settingMimoKey.value = state.ttsConfig.mimo.apiKey;
+    dom.settingMimoEndpoint.value = state.ttsConfig.mimo.endpoint;
+    resetSecretFieldVisibility(dom.settingMimoKey, dom.btnToggleMimoKey);
+
     dom.settingVolcApiKey.value = state.ttsConfig.volcengine.apiKey;
     dom.settingVolcAppId.value = state.ttsConfig.volcengine.appId;
     dom.settingVolcAccessKey.value = state.ttsConfig.volcengine.accessKey;
@@ -4742,7 +4787,8 @@
     window.requestAnimationFrame(() => positionSettingsTabIndicator(true));
     window.setTimeout(() => {
       if (state.settingsTab === 'tts') {
-        if (state.modalTtsProvider === 'minimax') dom.settingMinimaxKey.focus();
+        if (state.modalTtsProvider === 'mimo') dom.settingMimoKey.focus();
+        else if (state.modalTtsProvider === 'minimax') dom.settingMinimaxKey.focus();
         else if (state.modalTtsProvider === 'volcengine') {
           (state.modalVolcAuthMode === 'appIdAccessKey' ? dom.settingVolcAppId : dom.settingVolcApiKey).focus();
         }
@@ -6589,6 +6635,7 @@
 
     bindPasswordToggle(dom.settingApiKey, dom.btnToggleKeyVisible);
     bindPasswordToggle(dom.settingVisionApiKey, dom.btnToggleVisionKey);
+    bindPasswordToggle(dom.settingMimoKey, dom.btnToggleMimoKey);
     bindPasswordToggle(dom.settingMinimaxKey, dom.btnToggleMinimaxKey);
     bindPasswordToggle(dom.settingVolcApiKey, dom.btnToggleVolcApiKey);
     bindPasswordToggle(dom.settingVolcAccessKey, dom.btnToggleVolcAccessKey);

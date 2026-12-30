@@ -1,5 +1,6 @@
 const { EdgeTtsAdapter } = require('./edgeTtsAdapter');
 const { ttsSecrets, redactSecrets } = require('./validation');
+const { mimoProvider } = require('./mimoTtsProvider');
 const { minimaxProvider } = require('./minimaxTtsProvider');
 const { volcengineProvider, normalizeVolcengineModel } = require('./volcengineTtsProvider');
 // 默认角色语音配置（微软神经网络语音）
@@ -21,7 +22,7 @@ const AVAILABLE_VOICES = [
 const AVAILABLE_VOICE_IDS = AVAILABLE_VOICES.map((v) => v.id);
 
 const DEFAULT_PROVIDER_ID = 'edge';
-const RELAXED_RATES = new Map([['edge', '-8%'], ['minimax', '-10%'], ['volcengine', '-10%']]);
+const RELAXED_RATES = new Map([['edge', '-8%'], ['minimax', '-10%'], ['volcengine', '-10%'], ['mimo', '-10%']]);
 const providers = new Map();
 
 function resolveSpeechRate(providerId, speechSpeed) {
@@ -66,6 +67,7 @@ registerTtsProvider({
 
 registerTtsProvider(minimaxProvider);
 registerTtsProvider(volcengineProvider);
+registerTtsProvider(mimoProvider);
 
 function resolveDefaultProviderId() {
   const id = process.env.TTS_PROVIDER?.trim();
@@ -74,6 +76,7 @@ function resolveDefaultProviderId() {
 
 function resolveDefaultModel(provider = getTtsProvider(resolveDefaultProviderId())) {
   if (typeof provider === 'string') provider = getTtsProvider(provider);
+  if (provider.id === 'mimo') return process.env.MIMO_TTS_MODEL?.trim() || provider.model;
   if (provider.id === 'minimax') return process.env.MINIMAX_TTS_MODEL?.trim() || provider.model;
   if (provider.id === 'volcengine') return normalizeVolcengineModel(process.env.VOLCENGINE_TTS_RESOURCE_ID?.trim() || provider.model);
   return provider.model;
@@ -84,6 +87,7 @@ function getPublicProviderInfo(provider = getTtsProvider(resolveDefaultProviderI
   const { id, name, requiresAuth = false, authModes = [], availableModels = [], defaultVoices, availableVoices } = provider;
   const env = process.env;
   let serverConfigured = !requiresAuth;
+  if (id === 'mimo') serverConfigured = Boolean(env.MIMO_API_KEY?.trim());
   if (id === 'minimax') serverConfigured = Boolean(env.MINIMAX_API_KEY?.trim());
   if (id === 'volcengine') serverConfigured = Boolean(env.VOLCENGINE_TTS_API_KEY?.trim() ||
     (env.VOLCENGINE_TTS_APP_ID?.trim() && env.VOLCENGINE_TTS_ACCESS_KEY?.trim()));

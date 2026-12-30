@@ -1,5 +1,6 @@
 const { InputError, validateVoiceMapping } = require('./validation');
 const { checkEndpoint } = require('./providerHttp');
+const { DEFAULT_MIMO_ENDPOINT } = require('./mimoTtsProvider');
 const { DEFAULT_MINIMAX_ENDPOINT } = require('./minimaxTtsProvider');
 const { resolveVolcengineEndpoint, normalizeVolcengineModel, DEFAULT_VOLCENGINE_RESOURCE_ID,
   V3_KEY_REQUIRED, V1_RESOURCE, validateVolcengineVoice } = require('./volcengineTtsProvider');
@@ -21,25 +22,28 @@ function normalizedEndpoint(value) {
 
 function getTtsCredentials(provider, tts, previousModel) {
   const env = process.env;
-  const mini = provider.id === 'minimax';
-  if (!mini && provider.id !== 'volcengine') return { model: provider.model };
-  const requested = (!mini && stringSetting(tts.resourceId)) || stringSetting(tts.model) || previousModel ||
-    (!mini && env.VOLCENGINE_TTS_RESOURCE_ID?.trim()) || resolveDefaultModel(provider);
-  const model = mini ? requested : normalizeVolcengineModel(requested);
+  const volc = provider.id === 'volcengine';
+  const mimo = provider.id === 'mimo';
+  if (!volc && !mimo && provider.id !== 'minimax') return { model: provider.model };
+  const requested = (volc && stringSetting(tts.resourceId)) || stringSetting(tts.model) || previousModel ||
+    (volc && env.VOLCENGINE_TTS_RESOURCE_ID?.trim()) || resolveDefaultModel(provider);
+  const model = volc ? normalizeVolcengineModel(requested) : requested;
   if (!/^[a-zA-Z0-9_.:-]{1,120}$/.test(model)) throw new InputError('语音模型或资源 ID 格式无效');
   const ownKey = stringSetting(tts.apiKey);
   const ownApp = stringSetting(tts.appId);
   const ownAccess = stringSetting(tts.accessKey);
-  const resolveEndpoint = value => normalizedEndpoint(mini ? value || DEFAULT_MINIMAX_ENDPOINT : resolveVolcengineEndpoint(model, value));
-  const serverEndpoint = resolveEndpoint(mini ? env.MINIMAX_TTS_ENDPOINT : env.VOLCENGINE_TTS_ENDPOINT);
+  const configured = mimo ? env.MIMO_TTS_ENDPOINT : env.MINIMAX_TTS_ENDPOINT;
+  const fallback = mimo ? DEFAULT_MIMO_ENDPOINT : DEFAULT_MINIMAX_ENDPOINT;
+  const resolveEndpoint = value => normalizedEndpoint(volc ? resolveVolcengineEndpoint(model, value) : value || fallback);
+  const serverEndpoint = resolveEndpoint(volc ? env.VOLCENGINE_TTS_ENDPOINT : configured);
   const endpoint = resolveEndpoint(stringSetting(tts.endpoint) || serverEndpoint);
-  if (endpoint !== serverEndpoint && !ownKey && (mini || !ownApp || !ownAccess)) {
+  if (endpoint !== serverEndpoint && !ownKey && (!volc || !ownApp || !ownAccess)) {
     throw new InputError('使用自定义语音接口地址时请提供完整的对应凭据');
   }
   checkEndpoint(endpoint, env.ALLOW_PRIVATE_TTS_ENDPOINT === '1');
-  if (mini) {
-    const apiKey = ownKey || env.MINIMAX_API_KEY?.trim();
-    if (!apiKey) throw new InputError('请先配置 MiniMax 语音合成 API Key 后再生成');
+  if (!volc) {
+    const apiKey = ownKey || (mimo ? env.MIMO_API_KEY : env.MINIMAX_API_KEY)?.trim();
+    if (!apiKey) throw new InputError(`请先配置 ${mimo ? '小米 MiMo' : 'MiniMax'} 语音合成 API Key 后再生成`);
     return { apiKey, endpoint, model };
   }
   const apiKey = ownKey || (!(ownApp && ownAccess) && env.VOLCENGINE_TTS_API_KEY?.trim());

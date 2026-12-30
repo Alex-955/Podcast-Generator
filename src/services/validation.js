@@ -127,11 +127,12 @@ function validateVoiceMapping(mapping, providerOrAllowedIds) {
   }
   const id = providerOrAllowedIds?.id || providerOrAllowedIds;
   const commercial = id === 'minimax' || id === 'volcengine';
-  const allowedIds = Array.isArray(providerOrAllowedIds) ? providerOrAllowedIds : require('./ttsProvider').AVAILABLE_VOICE_IDS;
+  const allowed = id === 'mimo' ? require('./mimoTtsProvider').isMimoVoice :
+    voice => (Array.isArray(providerOrAllowedIds) ? providerOrAllowedIds : require('./ttsProvider').AVAILABLE_VOICE_IDS).includes(voice);
   const normalized = {};
   for (const [speaker, voice] of Object.entries(mapping)) {
-    if (commercial && !['阿泽', '小晓'].includes(speaker)) throw new InputError('不支持的播客角色');
-    const valid = typeof voice === 'string' && (commercial ? /^[a-zA-Z0-9_() .:-]{1,120}$/.test(voice) && voice.trim() : allowedIds.includes(voice));
+    if ((commercial || id === 'mimo') && !['阿泽', '小晓'].includes(speaker)) throw new InputError('不支持的播客角色');
+    const valid = typeof voice === 'string' && (commercial ? /^[a-zA-Z0-9_() .:-]{1,120}$/.test(voice) && voice.trim() : allowed(voice));
     if (!valid) {
       throw new InputError('不支持的音色');
     }
@@ -143,6 +144,7 @@ function validateVoiceMapping(mapping, providerOrAllowedIds) {
 function ttsSecrets(tts = {}) {
   const env = process.env;
   return [tts.apiKey, tts.appId, tts.accessKey, tts.endpoint, tts.baseURL, env.MINIMAX_API_KEY, env.MINIMAX_TTS_ENDPOINT,
+    env.MIMO_API_KEY, env.MIMO_TTS_ENDPOINT,
     env.VOLCENGINE_TTS_API_KEY, env.VOLCENGINE_TTS_APP_ID, env.VOLCENGINE_TTS_ACCESS_KEY, env.VOLCENGINE_TTS_ENDPOINT];
 }
 

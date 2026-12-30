@@ -143,3 +143,24 @@ test('微调台词只接受有效的角色、文本和单行情绪，返回全�
   }
   assert.strictEqual(validateEditedDialogue(Array(300).fill({ ...line, text: ' ' + '字'.repeat(2000) } )).length, 300);
 });
+
+test('MiMo 精确匹配预置音色和角色，其他服务商仍拒绝中文 ID', () => {
+  for (const voice of ['苏打', '茉莉', '白桦', '冰糖', 'Mia', 'Chloe', 'Milo', 'Dean', 'mimo_default']) {
+    const mapping = { 阿泽: voice, 小晓: voice };
+    assert.deepStrictEqual(validateVoiceMapping(mapping, 'mimo'), mapping);
+  }
+  for (const voice of ['未知', 'Other', ' 苏打', 'Mia ', 'mia', 'S_copy']) {
+    assert.throws(() => validateVoiceMapping({ 阿泽: voice }, 'mimo'), InputError);
+  }
+  assert.throws(() => validateVoiceMapping({ 嘉宾: '苏打' }, 'mimo'), InputError);
+  for (const id of ['minimax', 'volcengine', 'edge']) {
+    assert.throws(() => validateVoiceMapping({ 阿泽: '苏打' }, id), InputError);
+  }
+});
+
+test('MiMo 按量与 Token Plan 凭据在普通错误文本中也会脱敏', () => {
+  for (const prefix of ['sk', 'tp', 'ttp']) {
+    const key = prefix + '-abc_123-X';
+    assert.equal(redactSecrets('错误 ' + key), '错误 ' + prefix + '-***');
+  }
+});

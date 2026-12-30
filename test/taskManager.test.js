@@ -2241,3 +2241,32 @@ test('微信投递可用人工导入的正文续跑原任务，检查凭据且�
   assert.equal(done.input.url, articleUrl);
   noLeaks(JSON.parse(fs.readFileSync(path.join(root, 'tasks', task.id + '.json'), 'utf8')), root);
 });
+
+test('MiMo 生成保留中文音色、复用单句缓存，任务与成品不含接口凭据', async t => {
+  const { httpTtsFixture } = require('./helpers/httpTtsFixture');
+  const data = makeMp3(5).toString('base64');
+  const { endpoint, requests } = await httpTtsFixture(t, res =>
+    res.end(JSON.stringify({ choices: [{ message: { audio: { data } } }] })));
+  const previous = process.env.ALLOW_PRIVATE_TTS_ENDPOINT;
+  process.env.ALLOW_PRIVATE_TTS_ENDPOINT = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.ALLOW_PRIVATE_TTS_ENDPOINT;
+    else process.env.ALLOW_PRIVATE_TTS_ENDPOINT = previous;
+  });
+  const { manager, config } = setup(t);
+  const voiceMapping = { 阿泽: '白桦', 小晓: '冰糖' };
+  const tts = { provider: 'mimo', endpoint, apiKey: 'offline-mimo-secret', voiceMapping };
+  for (const hits of [0, 3]) {
+    const { id } = manager.createTask({ ...payload, tts });
+    const done = await waitFor(() => manager.getTask(id), task => ['completed', 'failed'].includes(task.status));
+    assert.equal(done.status, 'completed');
+    assert.equal(done.progress.cachedSegments, hits);
+    const stored = JSON.parse(fs.readFileSync(path.join(config.tasksDir, id + '.json')));
+    const meta = JSON.parse(fs.readFileSync(path.join(config.podcastsDir, id, 'meta.json')));
+    for (const record of [done, stored, meta, manager.getPodcast(id), ...manager.listPodcasts().items]) {
+      assert.deepEqual(record.voiceMapping, voiceMapping);
+      for (const secret of [tts.apiKey, endpoint]) assert.ok(!JSON.stringify(record).includes(secret));
+    }
+  }
+  assert.deepEqual(requests.map(r => r.body.audio.voice), ['白桦', '冰糖', '白桦']);
+});

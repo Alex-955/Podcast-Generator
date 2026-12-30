@@ -3173,14 +3173,16 @@ button {
   font-weight: 600;
 }
 
-/* 语音合成 3 选 1 卡片按钮（底色 + 激活内嵌描边，无外框堆砌） */
+/* 语音合成 4 选 1 卡片按钮（底色 + 激活内嵌描边，无外框堆砌） */
 .provider-switcher {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
 .provider-option {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 0;
   background: var(--bg-subtle);
   border-radius: var(--radius-md);
@@ -3239,6 +3241,10 @@ button {
 .voice-preview[aria-pressed="true"] {
   background: var(--accent);
   color: white;
+}
+
+#ttsFieldsMimo .form-help {
+  overflow-wrap: anywhere;
 }
 
 /* 火山鉴权方式切换 */
@@ -3824,7 +3830,7 @@ button {
   }
 
   .provider-switcher {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
 
@@ -3837,10 +3843,7 @@ button {
 
   .provider-option {
     min-height: 40px;
-    padding: 7px 12px;
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
+    padding: 7px 9px;
   }
 
   .field-textarea {

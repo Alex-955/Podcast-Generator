@@ -15,7 +15,7 @@
     return message
       .replace(/(?:Authorization|X-Api-(?:Access-Key|App-Id|Key)|accessKey|appId|apiKey|baseURL|endpoint|filePath)["']?\s*[:=]\s*["']?(?:Bearer\s+|Basic\s+)?[^\s,"'}]+/gi, '***')
       .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer ***')
-      .replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***')
+      .replace(/(sk|t{1,2}p)-[A-Za-z0-9_-]{6,}/g, '$1-***')
       .replace(/((?:api[-_]?key|token|secret)[\"'\s:=]+)[A-Za-z0-9._~+/-]{6,}/gi, '$1***');
   }
 

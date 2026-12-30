@@ -11,6 +11,7 @@ const { synthesizeDialogueScript, DEFAULT_VOICES, sentenceFileName, TTS_CHECKPOI
 const { getCredentials, llmSecrets, validateLlmSettings } = require('./llmCredentials');
 const { redactProviderDetail } = require('./providerHttp');
 const { getTtsCredentials, resolveVoiceMapping } = require('./ttsCredentials');
+const { isMimoVoice } = require('./mimoTtsProvider');
 const { getTtsProvider, DEFAULT_PROVIDER_ID, resolveSpeechRate } = require('./ttsProvider');
 const { SPEECH_SPEEDS, normalizeSpeechSpeed } = require('./speechNormalize');
 const { createTtsCache, speechAccountHash } = require('./ttsCache');
@@ -256,7 +257,11 @@ function publicTtsSummary(meta, sensitive) {
   const ttsModel = publicIdentifier(meta.ttsModel, /^[a-zA-Z0-9_.:-]{1,120}$/, sensitive);
   const speechSpeed = SPEECH_SPEEDS.includes(meta.speechSpeed) ? meta.speechSpeed : 'standard';
   const voiceMapping = Object.fromEntries(Object.keys(DEFAULT_VOICES)
-    .map(role => [role, publicIdentifier(meta.voiceMapping?.[role], /^[a-zA-Z0-9_() .:-]{1,120}$/, sensitive)])
+    .map(role => {
+      const voice = meta.voiceMapping?.[role];
+      if (ttsProvider === 'mimo') return [role, isMimoVoice(voice) && redactScriptField(voice, sensitive) === voice ? voice : undefined];
+      return [role, publicIdentifier(voice, /^[a-zA-Z0-9_() .:-]{1,120}$/, sensitive)];
+    })
     .filter(([, voice]) => voice?.trim()));
   return {
     ...(ttsProvider && { ttsProvider }), ...(ttsModel && { ttsModel }), speechSpeed,
